@@ -204,9 +204,10 @@
     .intro-text{ text-align: center; max-width: 850px; margin: 0 auto 3rem; }
     .inquiry-success{ color: #28a745; margin-bottom: 0.5rem; }
     .submit-btn{ width: 100%; }
+    .intro-wrapper { max-width: 660px; margin: auto; }
     
     /* Hero Section - Keyword Optimized */
-    .hero { color: var(--white); padding: 8rem 20px; text-align: center; margin: 138px 45px 0; border-radius: 15px; display: flex; align-items: center; height: 615px; max-width: 1815px; position: relative; overflow: hidden; }
+    .hero { color: var(--white); padding: 8rem 20px; text-align: center; margin: 138px 45px 0; border-radius: 15px; display: flex; align-items: center; height: 615px; max-width: 100%; position: relative; overflow: hidden; }
     .hero .image-wrapper { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
     .hero .image-wrapper:before { content: ''; position: absolute; top: 0; left: 0; background: linear-gradient(rgba(0,0,0,0.5), rgba(0,0,0,0.5)); z-index: 1; width: 100%; height: 100%; }
     .hero .image-wrapper img { object-fit: cover; object-position: center; width: 100%; height: 100%; }
@@ -229,9 +230,10 @@
 
     /* Video Section Core Layout */
     .video-section { padding: 60px 0; text-align: center; }
-    .video-section-title { font-size: 2rem; margin: 0 0 12px 0; font-weight: 700; letter-spacing: -0.02em; }
     .video-section-subtitle { font-size: 1rem; margin: 0 0 40px 0; font-weight: 400; }
+    .video-review-wrapper { max-width: 1000px; width: 100%; margin: auto; aspect-ratio: 16 / 9; position: relative; overflow: hidden; border-radius: 12px; }
 
+    .video-review-wrapper iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
 
     /* 3-Column Responsive Grid */
     .video-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }

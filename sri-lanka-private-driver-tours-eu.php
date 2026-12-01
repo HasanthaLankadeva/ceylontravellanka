@@ -47,12 +47,12 @@ $OGdescription = "Experience Sri Lanka with a professional private driver. All-i
             <!--img src="<?= BASE_URL ?>images/campaign/campaign_banner.webp" alt="International travelers enjoying Sri Lanka tour"-->
         </div>
         <div class="container">
-            <h1>Explore Sri Lanka Your Way <br/> Private Driver & Tailor-Made Tours</h1>
-            <p>Travel July to October or anytime. Your own English-speaking driver, flexible itinerary, boutique stays and local insight — built around you, not a group schedule.</p>
+            <h1>Explore Sri Lanka Your Way <br/>Private Driver & Tailor-Made Tours in Sri Lanka</h1>
+            <p>Discover Sri Lanka at your own pace with a dedicated local driver. Enjoy comfortable journeys, flexible itineraries and personal assistance throughout your trip.</p>
            <div class="hero-ctas">
                 <a href="#booking-form" class="btn nir-btn px-3 py-1 ms-3">
+                Plan My Sri Lanka Trip 
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"></path></svg>
-                Start My Plan in Minutes
                 </a>
                 <a href="https://wa.me/94771234567?text=Hi%20Ceylon%20Ride!%20I%20need%20a%20tuk-tuk%20or%20scooter" target="_blank" rel="noopener" class="btn btn-secondary">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.967-.94 1.165-.173.198-.347.223-.644.074-.297-.149-1.255-.462-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.297-.347.445-.521.149-.174.198-.298.298-.497.099-.198.05-.372-.025-.521-.075-.149-.67-1.612-.916-2.207-.242-.579-.487-.5-.67-.51-.173-.008-.297-.01-.47-.01-.172 0-.445.063-.678.313-.222.25-.86.84-.86 2.05 0 1.21.882 2.38 1.005 2.545.123.165 1.735 2.65 4.205 3.715.587.254 1.045.405 1.402.518.59.187 1.127.16 1.552.097.473-.07 1.758-.718 2.007-1.413.25-.694.25-1.29.174-1.414-.074-.123-.272-.198-.57-.347z"></path><path d="M12.004 2.003c-5.52 0-10 4.48-10 10 0 1.76.46 3.42 1.26 4.88L2 22l5.26-1.38A9.94 9.94 0 0012 22c5.52 0 10-4.48 10-10s-4.48-10-9.996-10z" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg>
@@ -61,10 +61,29 @@ $OGdescription = "Experience Sri Lanka with a professional private driver. All-i
             </div>
     </section>
 
+    <section class="container ta-container">
+        <!-- Left Side: Copy & Endorsement -->
+        <div class="ta-content">
+            <p class="ta-sub">Globally Recognized Excellence</p>
+            <h2 class="ta-title">Rated 5/5 by Our Travellers</h2>
+            <p class="ta-text">We are incredibly proud to maintain a flawless <strong>5.0-star rating</strong> backed by independent reviews from international travelers. From punctual airport pickups to breathtaking coastal routes, our commitment to safety, transparency, and hospitality is fully verified by the world’s largest travel platform.</p>
+            <div class="ta-features">
+                <div class="ta-feature-item">⭐ 100% Verified Guest Feedback</div>
+                <div class="ta-feature-item">🏅 Certificate of Excellence Standard</div>
+            </div>
+        </div>
+        <div class="ta-widget-box">
+            <div class="ta-widget-placeholder">
+                <div id="TA_selfserveprop182" class="TA_selfserveprop"><ul id="1OFxOJRZa" class="TA_links WfJpbdXWV8Y9"><li id="40uEybYvtJFT" class="URsjmO0aYV"><a target="_blank" href="https://www.tripadvisor.com/Attraction_Review-g11999643-d25571146-Reviews-Ceylon_Travel_Lanka-Minuwangoda_Western_Province.html"><img src="https://www.tripadvisor.com/img/cdsi/img2/branding/v2/Tripadvisor_lockup_horizontal_secondary_registered-11900-2.svg" alt="TripAdvisor"/></a></li></ul></div><script async src="https://www.jscache.com/wejs?wtype=selfserveprop&amp;uniq=182&amp;locationId=25571146&amp;lang=en_US&amp;rating=true&amp;nreviews=4&amp;writereviewlink=true&amp;popIdx=true&amp;iswide=true&amp;border=true&amp;display_version=2" data-loadtrk onload="this.loadtrk=true"></script>
+            </div>
+        </div>
+    </section>
+
     <section class="container">
-        <h2> Designed for Long-Haul Travellers, Run by Locals</h2>
-        <p class="intro-text">Long-haul flights deserve more than a bus tour. We bridge Western expectations with real local access — one car, one driver-guide, zero stress.</p>
-        
+        <div class="intro-wrapper">
+            <h2>Why Choose Ceylon Travel Lanka?</h2>
+            <p class="intro-text">Long-haul flights deserve more than a bus tour. We bridge Western expectations with real local access — one car, one driver-guide, zero stress.</p>
+        </div>
         <div class="grid">
             <div class="card">
                 <i>🗺️</i>
@@ -86,9 +105,10 @@ $OGdescription = "Experience Sri Lanka with a professional private driver. All-i
 
     <section class="video-section">
         <div class="container">
-            <h2 class="video-section-title">See Sri Lanka Through Our Guests</h2>
-            <p class="video-section-subtitle">Watch our guests experiencing the ultimate private tours</p>
-            
+            <div class="intro-wrapper">
+                <h2 class="video-section-title">Explore Sri Lanka <br/>Through Our Guests' Experiences</h2>
+                <p class="video-section-subtitle">Discover the beauty of Sri Lanka through real travel moments shared by our guests. From scenic destinations and cultural attractions to unforgettable experiences with a private driver, see what makes exploring Sri Lanka with Ceylon Travel Lanka special.</p>
+            </div>
             <div class="video-grid">
                 
                 <!-- Card 1 -->
@@ -173,9 +193,10 @@ $OGdescription = "Experience Sri Lanka with a professional private driver. All-i
 
     <section class="video-review">
         <div class="container">
-            <h2 class="video-section-title">Hear from Our EU Travellers</h2>
-            <p class="video-section-subtitle">Real video stories and unedited reviews from European guests who explored Sri Lanka with their dedicated private driver.</p>
-            
+            <div class="intro-wrapper">
+                <h2 class="video-section-title">Real Stories from European Traveler's Who Explored Sri Lanka</h2>
+                <p class="video-section-subtitle">Hear directly from our European guests as they share their experiences travelling around Sri Lanka with Ceylon Travel Lanka. Watch genuine travel videos and discover their favorite destinations, memorable moments and experiences with our dedicated private drivers. Get inspired for your own personalized Sri Lanka holiday.</p>
+            </div>
             <div class="video-review-wrapper">
                 <iframe width="560" height="315" src="https://www.youtube.com/embed/eVwSfGC4QAc?si=sX20ArAfC7eXAJCJ" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
             </div>
@@ -184,9 +205,11 @@ $OGdescription = "Experience Sri Lanka with a professional private driver. All-i
  
     <section class="bg-light">
         <div class="container">
-            <h2>Trusted by Long-Haul Travellers</h2>
-            <p class="intro-text">Ceylon Travel Lanka is the go-to for private driver tours for guests flying 10+ hours from Europe. We’re known for punctual airport pickups, clean late-model cars, and drivers who understand Western travel standards — from child seats to dietary needs.</p>
-            
+            <div class="intro-wrapper">
+                <h2>Trusted by Long-Haul Travellers</h2>
+                <p class="intro-text">Ceylon Travel Lanka is the go-to for private driver tours for guests flying 10+ hours from Europe. We’re known for punctual airport pickups, clean late-model cars, and drivers who understand Western travel standards — from child seats to dietary needs.</p>
+            </div>
+
             <div class="gallery-grid mobile-slider1">
                 <div class="gallery-item"><img src="<?= BASE_URL ?>images/campaign/1.webp" alt="Internationally Trusted Service - Ceylon Travel Lanka" loading="lazy"></div>
                 <div class="gallery-item"><img src="<?= BASE_URL ?>images/campaign/2.webp" alt="Internationally Trusted Service - Ceylon Travel Lanka" loading="lazy"></div>
@@ -200,27 +223,11 @@ $OGdescription = "Experience Sri Lanka with a professional private driver. All-i
         </div>
     </section>
 
-    <section class="container ta-container">
-        <!-- Left Side: Copy & Endorsement -->
-        <div class="ta-content">
-            <p class="ta-sub">Globally Recognized Excellence</p>
-            <h2 class="ta-title">Rated 5/5 by Our Travellers</h2>
-            <p class="ta-text">We are incredibly proud to maintain a flawless <strong>5.0-star rating</strong> backed by independent reviews from international travelers. From punctual airport pickups to breathtaking coastal routes, our commitment to safety, transparency, and hospitality is fully verified by the world’s largest travel platform.</p>
-            <div class="ta-features">
-                <div class="ta-feature-item">⭐ 100% Verified Guest Feedback</div>
-                <div class="ta-feature-item">🏅 Certificate of Excellence Standard</div>
-            </div>
-        </div>
-        <div class="ta-widget-box">
-            <div class="ta-widget-placeholder">
-                <div id="TA_selfserveprop182" class="TA_selfserveprop"><ul id="1OFxOJRZa" class="TA_links WfJpbdXWV8Y9"><li id="40uEybYvtJFT" class="URsjmO0aYV"><a target="_blank" href="https://www.tripadvisor.com/Attraction_Review-g11999643-d25571146-Reviews-Ceylon_Travel_Lanka-Minuwangoda_Western_Province.html"><img src="https://www.tripadvisor.com/img/cdsi/img2/branding/v2/Tripadvisor_lockup_horizontal_secondary_registered-11900-2.svg" alt="TripAdvisor"/></a></li></ul></div><script async src="https://www.jscache.com/wejs?wtype=selfserveprop&amp;uniq=182&amp;locationId=25571146&amp;lang=en_US&amp;rating=true&amp;nreviews=4&amp;writereviewlink=true&amp;popIdx=true&amp;iswide=true&amp;border=true&amp;display_version=2" data-loadtrk onload="this.loadtrk=true"></script>
-            </div>
-        </div>
-    </section>
-
     <section id="booking-form" class="bg-light">
         <div class="container">
-            <h2>Get Your Custom Sri Lanka Plan Started in Minutes</h2>
+            <div class="intro-wrapper">
+                <h2>Get Your Custom Sri Lanka Plan Started in Minutes</h2>
+            </div>
             <div class="form-box">
                 <div id="success-message" style="display:none; text-align:center; padding: 2rem; background: #e7f3ef; border-radius: 8px; border: 1px solid #28a745; margin-bottom: 2rem;">
                     <h3 class="inquiry-success">Inquiry Sent Successfully!</h3>
@@ -273,9 +280,10 @@ $OGdescription = "Experience Sri Lanka with a professional private driver. All-i
 
     <section class="contact-section">
         <div class="container">
-            <h2 class="section-title">Talk to a Sri Lanka Specialist</h2>
-            <p class="intro-text">Available daily on WhatsApp, phone and email for route advice and custom planning.</p>
-            
+            <div class="intro-wrapper">
+                <h2 class="section-title">Talk to a Sri Lanka Specialist</h2>
+                <p class="intro-text">Available daily on WhatsApp, phone and email for route advice and custom planning.</p>
+            </div>
             <div class="contact-grid">
                 
                 <a href="tel:+94759800348" class="contact-block call">
