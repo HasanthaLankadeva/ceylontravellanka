@@ -240,6 +240,7 @@
           <div class="mt-4 space-y-2 text-sm text-slate-600">
             <p><strong>Order:</strong> <a href="#"><span id="modalRef"></span></a></p>
             <p><strong>Guest Name:</strong> <span id="modalGuest"></span></p>
+            <p><strong>Vehicle:</strong> <span id="modalVehicle"></span></p>
             <p><strong>Contact:</strong> <span id="modalContact"></span></p>
             <p><strong>Driver:</strong> <span id="modalDriver"></span></p>
             <p><strong>Driver Mobile:</strong> <span id="modalDriverContact"></span></p>
@@ -702,6 +703,7 @@
 
         // 3. Render Badges with Transfer Details attached
         tourEvents.forEach(function(tour) {
+          console.log(tour);
           const isMultiDay = tour.tour_start_date && tour.tour_end_date && (tour.tour_start_date !== tour.tour_end_date);
           const tourTypeLabel = isMultiDay ? 'Multi-Day' : 'Single-Day';
 
@@ -787,6 +789,7 @@
           $('#modalRef').text(tour.order_number || tour.booking_ref || '-');
           $('#modalType').text(eventType || (isMultiDay ? 'Multi-Day Tour' : 'Single-Day Tour'));
           $('#modalGuest').text(tour.guest_name || '-');
+          $('#modalVehicle').text(tour.vehicle_model || '-');
           
           // 2. Contact Info Fallback: Email -> Mobile (with WhatsApp link)
           let email = tour.guest_email || tour.email || '';
