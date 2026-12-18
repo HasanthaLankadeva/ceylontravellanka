@@ -472,7 +472,7 @@ $netBalance = ($totalDebit) - $totalCredit;
   <!-- ADD TRANSACTION MODAL -->
   <div id="transactionModal" class="fixed inset-0 bg-slate-900/60 z-50 hidden flex items-center justify-center p-4">
     <div class="bg-white rounded-xl shadow-xl border border-slate-200 max-w-lg w-full overflow-hidden">
-      <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-white sticky top-0 z-10">
         <h3 class="text-sm font-bold flex items-center gap-2">
           <i class="fa-solid fa-wallet text-indigo-400"></i> Record Cash Transaction
         </h3>
