@@ -384,8 +384,10 @@ Branch: Colombo Main</textarea>
           <div>
             <p>Thank you for choosing Ceylon Travel Lanka!</p>
           </div>
-          <div class="text-center border-t border-slate-300 pt-2 w-48">
-            <p class="font-bold text-slate-700">Authorized Signature</p>
+          
+          <div class="text-center ">
+            <img src="img/signature.png" class="w-[200px] h-auto">
+            <p class="font-bold text-slate-700 border-t border-slate-300 pt-2 w-48">Authorized Signature</p>
           </div>
         </div>
 

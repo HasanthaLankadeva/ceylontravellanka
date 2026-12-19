@@ -348,6 +348,13 @@
                     <option value="Payment Received">Payment Received</option>
                     <option value="Canceled">Canceled</option>
                 </select>
+
+                <!-- New Driver Filter Dropdown -->
+                <select id="filter-driver" class="py-2 px-3 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    <option value="">All Drivers</option>
+                    <!-- Driver names loaded dynamically via jQuery -->
+                    <option value="unassigned">Unassigned</option>
+                </select>
             </div>
 
             <!-- Right: Action Buttons -->
@@ -1079,7 +1086,7 @@ Day 2: Kandy City Tour..." class="w-full text-xs border border-slate-300 focus:b
             });
 
             // Dropdown change triggers
-            $('#filter-vehicle, #filter-status').on('change', function() {
+            $('#filter-vehicle, #filter-status, #filter-driver').on('change', function() {
                 loadBookings();
             });
 
@@ -1113,6 +1120,25 @@ Day 2: Kandy City Tour..." class="w-full text-xs border border-slate-300 focus:b
                 });
             });
 
+            loadDriverFilter();
+
+            // 1. Populate Driver Filter Dropdown (All -> Assigned Drivers -> Unassigned)
+            function loadDriverFilter() {
+                $.getJSON('ajax_handler?action=fetch_drivers', function(drivers) {
+                    let options = '<option value="">All Drivers</option>';
+
+                    $.each(drivers, function(i, name) {
+                        options += `<option value="${name}">${name}</option>`;
+                    });
+
+                    options += '<option value="unassigned">Unassigned</option>';
+
+                    // Preserve selected value if reloading after an edit
+                    let currentVal = $('#filter-driver').val();
+                    $('#filter-driver').html(options).val(currentVal);
+                });
+            }
+
             loadBookings();
 
             function loadBookings() {
@@ -1121,6 +1147,7 @@ Day 2: Kandy City Tour..." class="w-full text-xs border border-slate-300 focus:b
                 const searchVal = urlParams.get('search') || $('#filter-search').val();
                 const vehicleVal = $('#filter-vehicle').val();
                 const statusVal = $('#filter-status').val();
+                const driverVal  = $('#filter-driver').val();
 
                 $.ajax({
                     url: 'ajax_handler',
@@ -1129,7 +1156,8 @@ Day 2: Kandy City Tour..." class="w-full text-xs border border-slate-300 focus:b
                         action: 'fetch',
                         search: searchVal,
                         vehicle: vehicleVal,
-                        status: statusVal
+                        status: statusVal,
+                        driver: driverVal
                     },
                     dataType: 'json',
                     success: function(data) {

@@ -11,6 +11,7 @@ if ($action === 'fetch') {
     $search  = trim($_GET['search'] ?? '');
     $vehicle = trim($_GET['vehicle'] ?? '');
     $status  = trim($_GET['status'] ?? '');
+    $driver  = trim($_GET['driver'] ?? '');
 
     // Fetch records from database
     $sql = "SELECT * FROM bookings WHERE 1=1";
@@ -35,7 +36,15 @@ if ($action === 'fetch') {
         $params[] = $status;
     }
 
-    // 4. default hide PlPayment Recieved & Canceledayment 
+    // 4. Filter by driver
+    if ($driver === 'unassigned') {
+        $sql .= " AND (driver_name IS NULL OR TRIM(driver_name) = '' OR LOWER(TRIM(driver_name)) = 'pending' OR TRIM(driver_name) = 'Hasantha')";
+    } elseif (!empty($driver)) {
+        $sql .= " AND TRIM(driver_name) = ?";
+        $params[] = $driver;
+    }
+
+    // 5. default hide Payment Recieved & Canceled Payment 
     if (empty($search) && empty($vehicle) && empty($status) && empty($status)) {
         $sql .= " AND status NOT IN ('Payment Recieved', 'Canceled')";
     }
@@ -324,4 +333,26 @@ if ($action === 'update_status') {
     }
     exit;
 }
+
+// Fetch unique assigned driver names for the filter dropdown
+if ($action === 'fetch_drivers') {
+    try {
+        $sql = "SELECT DISTINCT TRIM(driver_name) AS driver_name 
+                FROM bookings 
+                WHERE driver_name IS NOT NULL 
+                  AND TRIM(driver_name) != '' 
+                  AND LOWER(TRIM(driver_name)) != 'pending' 
+                  AND TRIM(driver_name) != 'Hasantha'
+                ORDER BY driver_name ASC";
+
+        $stmt = $pdo->query($sql);
+        $drivers = $stmt->fetchAll(PDO::FETCH_COLUMN);
+
+        echo json_encode($drivers);
+    } catch (PDOException $e) {
+        echo json_encode(["status" => "error", "message" => $e->getMessage()]);
+    }
+    exit;
+}
+
 ?>
