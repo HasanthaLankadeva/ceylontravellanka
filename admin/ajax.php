@@ -1,4 +1,6 @@
 <?php
+require_once 'auth.php';
+requireLoginAjax(); // returns JSON 401 instead of redirecting to HTML login page
 include 'db.php'; // Expects $pdo instance of PDO
 
 // =========================================================================
