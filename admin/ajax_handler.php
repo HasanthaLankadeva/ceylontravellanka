@@ -3,6 +3,8 @@
 ini_set('display_errors', 1);
 error_reporting(E_ALL);
 
+require_once 'auth.php';
+requireLoginAjax(); // returns JSON 401 instead of redirecting to HTML login page
 include 'db.php'; // Expects $pdo instance of PDO
 
 $action = $_GET['action'] ?? '';
@@ -302,6 +304,12 @@ if ($action === 'save') {
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
 
+        if ($id === null) {
+            logActivity($pdo, 'new_booking', 'bookings', "New booking #{$order_number}");
+        } else {
+            logActivity($pdo, 'update_booking', 'bookings', "Updated booking #{$order_number}");
+        }
+
         header('Content-Type: application/json');
         echo json_encode(["status" => "success"]);
     } catch (PDOException $e) {
@@ -312,8 +320,16 @@ if ($action === 'save') {
 }
 
 if ($action === 'update_status') {
-    $id     = (int)($_POST['id'] ?? 0);
-    $status = trim($_POST['status'] ?? '');
+    $id             = (int)($_POST['id'] ?? 0);
+    $orderNumber    = ($_POST['orderNumber'] ?? '');
+    $status         = trim($_POST['status'] ?? '');
+
+    $sql = "SELECT order_number FROM bookings WHERE id = ?";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([$id]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+    $orderNumber = $row['order_number'] ?? null;
 
     $allowed_statuses = ['Upcoming', 'Ongoing', 'Completed', 'Payment Recieved', 'Canceled'];
 
@@ -321,6 +337,10 @@ if ($action === 'update_status') {
         try {
             $stmt = $pdo->prepare("UPDATE bookings SET status = ? WHERE id = ?");
             if ($stmt->execute([$status, $id])) {
+
+
+
+                logActivity($pdo, 'update_status', 'bookings', "Updated status to {$status} of {$orderNumber}");
                 echo json_encode(["status" => "success"]);
             } else {
                 echo json_encode(["status" => "error", "message" => "Execution failed"]);

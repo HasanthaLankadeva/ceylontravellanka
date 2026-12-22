@@ -1,86 +1,176 @@
 <?php
+require_once 'auth.php';
+requireRole(['admin', 'manager']);
 require_once __DIR__ . '/../config/config.php';
 include 'db.php'; // Expects $pdo instance of PDO
 
-session_start(); // Start session to persist success/error messages across redirects
+//session_start(); // Start session to persist success/error messages across redirects
 
-$successMsg = $_SESSION['successMsg'] ?? '';
-$errorMsg   = $_SESSION['errorMsg'] ?? '';
+$tableName  = 'cash_book'; // <-- change if your MySQL table name is different
+$activePage = 'cashbook';
+$currentYm  = date('Y-m');
+$flash      = ['type' => '', 'text' => ''];
 
-// Clear session messages after loading them
-unset($_SESSION['successMsg'], $_SESSION['errorMsg']);
+// Handle Add / Edit Entry
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = $_POST['action'] ?? '';
 
-// --- HANDLE NEW TRANSACTION SUBMISSION ---
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'add_transaction') {
-    $date        = trim($_POST['transaction_date'] ?? '');
-    $type        = trim($_POST['type'] ?? '');
-    $category    = trim($_POST['category'] ?? '');
-    $amount      = floatval($_POST['amount'] ?? 0);
-    $reference   = trim($_POST['reference_no'] ?? '');
-    $description = trim($_POST['description'] ?? '');
+    try {
+        if ($action === 'save_entry') {
+            $id               = (int)($_POST['id'] ?? 0);
+            $transaction_date = trim($_POST['transaction_date'] ?? '');
+            $type             = $_POST['type'] ?? 'debit';
+            $category         = trim($_POST['category'] ?? '');
+            $reference_no     = trim($_POST['reference_no'] ?? '');
+            $description      = trim($_POST['description'] ?? '');
+            $amount           = (float)($_POST['amount'] ?? 0);
 
-    if (empty($date) || !in_array($type, ['debit', 'credit']) || empty($category) || $amount <= 0) {
-        $_SESSION['errorMsg'] = "Please fill in all required fields with valid values.";
-    } else {
-        try {
-            $stmt = $pdo->prepare("INSERT INTO cash_book (transaction_date, type, category, amount, reference_no, description) VALUES (?, ?, ?, ?, ?, ?)");
-            $stmt->execute([$date, $type, $category, $amount, $reference, $description]);
-            
-            $_SESSION['successMsg'] = "Transaction recorded successfully!";
-        } catch (PDOException $e) {
-            error_log("Cash Book Insert Error: " . $e->getMessage());
-            $_SESSION['errorMsg'] = "Database error: Unable to record transaction.";
+            if ($transaction_date === '' || $category === '' || $amount <= 0) {
+                $flash = ['type' => 'error', 'text' => 'Date, category, and a valid positive amount are required.'];
+            } elseif (!in_array($type, ['debit', 'credit'], true)) {
+                $flash = ['type' => 'error', 'text' => 'Invalid transaction type.'];
+            } elseif ($id > 0) {
+                // Server-side guard: only allow editing records in the current month
+                $chk = $pdo->prepare("SELECT transaction_date FROM {$tableName} WHERE id = ? LIMIT 1");
+                $chk->execute([$id]);
+                $existingDate = $chk->fetchColumn();
+
+                if (!$existingDate) {
+                    $flash = ['type' => 'error', 'text' => 'Record not found.'];
+                } elseif (date('Y-m', strtotime($existingDate)) !== $currentYm) {
+                    $flash = ['type' => 'error', 'text' => 'Locked: Only current month records can be edited.'];
+                } else {
+                    $stmt = $pdo->prepare("
+                        UPDATE {$tableName}
+                        SET transaction_date = ?, type = ?, category = ?, description = ?, amount = ?, reference_no = ?
+                        WHERE id = ?
+                    ");
+                    $stmt->execute([
+                        $transaction_date,
+                        $type,
+                        $category,
+                        $description !== '' ? $description : null,
+                        $amount,
+                        $reference_no !== '' ? $reference_no : null,
+                        $id
+                    ]);
+
+                    if (function_exists('logActivity')) {
+                        logActivity($pdo, 'update_cashbook', 'cashbook', "Updated {$type} entry #{$id} ({$category} - LKR " . number_format($amount, 2) . ").");
+                    }
+                    $flash = ['type' => 'success', 'text' => 'Cash book entry updated successfully.'];
+                }
+            } else {
+                $stmt = $pdo->prepare("
+                    INSERT INTO {$tableName} (transaction_date, type, category, description, amount, reference_no)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ");
+                $stmt->execute([
+                    $transaction_date,
+                    $type,
+                    $category,
+                    $description !== '' ? $description : null,
+                    $amount,
+                    $reference_no !== '' ? $reference_no : null
+                ]);
+
+                if (function_exists('logActivity')) {
+                    logActivity($pdo, 'create_cashbook', 'cashbook', "Added {$type} entry ({$category} - LKR " . number_format($amount, 2) . ").");
+                }
+                $flash = ['type' => 'success', 'text' => 'New cash book entry added.'];
+            }
         }
+    } catch (PDOException $e) {
+        error_log('Cashbook error: ' . $e->getMessage());
+        $flash = ['type' => 'error', 'text' => 'Database error occurred.'];
     }
-
-    // --- PRG FIX: Redirect to clear POST data ---
-    $queryString = $_SERVER['QUERY_STRING'] ? '?' . $_SERVER['QUERY_STRING'] : '';
-    header("Location: " . $_SERVER['PHP_SELF'] . $queryString);
-    exit;
 }
 
-// --- FETCH FILTERED DATA & TOTALS ---
-$selectedYear  = isset($_GET['year']) ? (int)$_GET['year'] : (int)date('Y');
-$selectedMonth = isset($_GET['month']) ? (int)$_GET['month'] : 0; // 0 = All Months
+// Filters
+$selectedYear  = (int)($_GET['year'] ?? date('Y'));
+$selectedMonth = $_GET['month'] ?? 'all'; // 'all' or '01'..'12'
+$selectedType  = $_GET['type'] ?? '';     // '', 'debit', 'credit'
 
-$whereConditions = ["YEAR(transaction_date) = :year"];
-$params = [':year' => $selectedYear];
+// 1. Overall All-Time Cash Flow & Current Balance
+$overall = $pdo->query("
+    SELECT
+        COALESCE(SUM(CASE WHEN type = 'debit' THEN amount ELSE 0 END), 0) AS total_debit,
+        COALESCE(SUM(CASE WHEN type = 'credit' THEN amount ELSE 0 END), 0) AS total_credit,
+        COUNT(*) AS total_count
+    FROM {$tableName}
+")->fetch(PDO::FETCH_ASSOC);
 
-if ($selectedMonth > 0) {
-    $whereConditions[] = "MONTH(transaction_date) = :month";
-    $params[':month'] = $selectedMonth;
+$overallDebit   = (float)$overall['total_debit'];
+$overallCredit  = (float)$overall['total_credit'];
+$currentBalance = $overallDebit - $overallCredit;
+
+// 2. Available Years for Dropdown
+$years = $pdo->query("
+    SELECT DISTINCT YEAR(transaction_date) AS yr
+    FROM {$tableName}
+    ORDER BY yr DESC
+")->fetchAll(PDO::FETCH_COLUMN);
+if (!in_array((int)date('Y'), array_map('intval', $years), true)) {
+    array_unshift($years, (int)date('Y'));
 }
 
-$whereClause = "WHERE " . implode(" AND ", $whereConditions);
+// 3. Monthly Breakdown for Selected Year
+$monthlyStmt = $pdo->prepare("
+    SELECT
+        MONTH(transaction_date) AS month_num,
+        DATE_FORMAT(transaction_date, '%M %Y') AS month_label,
+        COALESCE(SUM(CASE WHEN type = 'debit' THEN amount ELSE 0 END), 0) AS debit_total,
+        COALESCE(SUM(CASE WHEN type = 'credit' THEN amount ELSE 0 END), 0) AS credit_total,
+        COUNT(*) AS tx_count
+    FROM {$tableName}
+    WHERE YEAR(transaction_date) = ?
+    GROUP BY MONTH(transaction_date), DATE_FORMAT(transaction_date, '%M %Y')
+    ORDER BY month_num DESC
+");
+$monthlyStmt->execute([$selectedYear]);
+$monthlyBreakdown = $monthlyStmt->fetchAll(PDO::FETCH_ASSOC);
 
-$totalDebit  = 0;
-$totalCredit = 0;
-$transactions = [];
+// 4. Filtered Ledger Entries
+$where  = ["YEAR(transaction_date) = ?"];
+$params = [$selectedYear];
 
-try {
-    // Calculate Summaries
-    $summarySql = "SELECT 
-                    SUM(CASE WHEN type = 'debit' THEN amount ELSE 0 END) AS total_debit,
-                    SUM(CASE WHEN type = 'credit' THEN amount ELSE 0 END) AS total_credit
-                   FROM cash_book {$whereClause}";
-    $stmtSummary = $pdo->prepare($summarySql);
-    $stmtSummary->execute($params);
-    $summary = $stmtSummary->fetch(PDO::FETCH_ASSOC);
-
-    $totalDebit  = floatval($summary['total_debit'] ?? 0);
-    $totalCredit = floatval($summary['total_credit'] ?? 0);
-
-    // Fetch Transactions List
-    $listSql = "SELECT * FROM cash_book {$whereClause} ORDER BY transaction_date DESC, id DESC";
-    $stmtList = $pdo->prepare($listSql);
-    $stmtList->execute($params);
-    $transactions = $stmtList->fetchAll(PDO::FETCH_ASSOC);
-
-} catch (PDOException $e) {
-    error_log("Cash Book Query Error: " . $e->getMessage());
+if ($selectedMonth !== 'all' && preg_match('/^(0[1-9]|1[0-2])$/', $selectedMonth)) {
+    $where[]  = "MONTH(transaction_date) = ?";
+    $params[] = (int)$selectedMonth;
+}
+if (in_array($selectedType, ['debit', 'credit'], true)) {
+    $where[]  = "type = ?";
+    $params[] = $selectedType;
 }
 
-$netBalance = ($totalDebit) - $totalCredit;
+$whereSql = implode(' AND ', $where);
+
+$entriesStmt = $pdo->prepare("
+    SELECT id, transaction_date, type, category, description, amount, reference_no, created_at
+    FROM {$tableName}
+    WHERE {$whereSql}
+    ORDER BY transaction_date DESC, id DESC
+");
+$entriesStmt->execute($params);
+$entries = $entriesStmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Filtered Period Totals
+$periodDebit  = 0.0;
+$periodCredit = 0.0;
+foreach ($entries as $e) {
+    if ($e['type'] === 'debit') {
+        $periodDebit += (float)$e['amount'];
+    } else {
+        $periodCredit += (float)$e['amount'];
+    }
+}
+$periodNet = $periodDebit - $periodCredit;
+
+$monthsList = [
+    '01' => 'January', '02' => 'February', '03' => 'March', '04' => 'April',
+    '05' => 'May', '06' => 'June', '07' => 'July', '08' => 'August',
+    '09' => 'September', '10' => 'October', '11' => 'November', '12' => 'December',
+];
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -93,8 +183,14 @@ $netBalance = ($totalDebit) - $totalCredit;
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- FontAwesome Icons -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <!-- jQuery -->
-  <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+  <style>
+      body { font-family: 'Inter', sans-serif; }
+      .sidebar-scroll { scrollbar-width: thin; scrollbar-color: #334155 transparent; }
+      .sidebar-scroll::-webkit-scrollbar { width: 6px; }
+      .sidebar-scroll::-webkit-scrollbar-track { background: transparent; }
+      .sidebar-scroll::-webkit-scrollbar-thumb { background-color: transparent; border-radius: 9999px; }
+      .sidebar-scroll:hover::-webkit-scrollbar-thumb { background-color: #334155; }
+  </style>
 </head>
 <body class="bg-slate-100 font-sans text-slate-800 flex h-screen overflow-hidden">
 
@@ -102,749 +198,432 @@ $netBalance = ($totalDebit) - $totalCredit;
   <div id="sidebarBackdrop" class="fixed inset-0 bg-slate-900/50 z-30 hidden md:hidden transition-opacity"></div>
 
   <!-- SIDEBAR NAVIGATION -->
-  <aside id="sidebar" class="fixed md:relative inset-y-0 left-0 -translate-x-full md:translate-x-0 w-64 bg-slate-900 text-slate-300 flex flex-col justify-between transition-transform duration-300 ease-in-out flex-shrink-0 z-40">
-    <div>
-      <div class="h-16 flex items-center justify-between px-6 bg-slate-950 border-b border-slate-800">
-        <div class="flex items-center gap-3">
-          <div class="bg-indigo-600 text-white p-2 rounded-lg shrink-0">
-            <i class="fa-solid fa-compass text-xl"></i>
-          </div>
-          <div class="sidebar-text">
-            <h1 class="text-base font-bold text-white leading-tight">Tour Inventory</h1>
-            <p class="text-xs text-slate-400">Enterprise BI Admin</p>
-          </div>
-        </div>
-        <button id="closeSidebarBtn" class="md:hidden text-slate-400 hover:text-white">
-          <i class="fa-solid fa-xmark text-xl"></i>
-        </button>
-      </div>
-
-      <nav class="p-4 space-y-1 overflow-y-auto max-h-[calc(100vh-120px)]">
-        <div class="px-3 py-2 text-[11px] font-semibold text-slate-500 uppercase tracking-wider sidebar-text">Core Operations</div>
-
-        <a href="<?= BASE_URL ?>admin/calculator" class="flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition">
-          <i class="fa-solid fa-calculator text-lg w-5"></i>
-          <span class="sidebar-text">Calculator</span>
-        </a>
-        
-        <a href="<?= BASE_URL ?>admin/" class="flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition">
-          <i class="fa-solid fa-list-check text-lg w-5"></i>
-          <span class="sidebar-text">Bookings List</span>
-        </a>
-
-        <a href="<?= BASE_URL ?>admin/calendar" class="flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition">
-          <i class="fa-regular fa-calendar-days text-lg w-5"></i>
-          <span class="sidebar-text">Tour Calendar</span>
-        </a>
-
-        <a href="<?= BASE_URL ?>admin/reminders" class="flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition">
-          <i class="fa-regular fa-bell text-lg w-5"></i>
-          <span class="sidebar-text">Reminders</span>
-        </a>
-
-        <a href="<?= BASE_URL ?>admin/dashboard" class="flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition">
-          <i class="fa-solid fa-chart-line text-lg w-5"></i>
-          <span class="sidebar-text">Analytics & Reports</span>
-        </a>
-
-        <div class="px-3 py-2 mt-4 text-[11px] font-semibold text-slate-500 uppercase tracking-wider sidebar-text">Accounting</div>
-
-        <a href="<?= BASE_URL ?>admin/cashbook" class="flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg bg-indigo-600 text-white transition">
-          <i class="fa-solid fa-wallet text-lg w-5"></i>
-          <span class="sidebar-text">Cash Book</span>
-        </a>
-
-        <div class="px-3 py-2 mt-4 text-[11px] font-semibold text-slate-500 uppercase tracking-wider sidebar-text">Management</div>
-
-        <a href="#" class="flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition">
-          <i class="fa-solid fa-car-side text-lg w-5"></i>
-          <span class="sidebar-text">Fleet & Drivers</span>
-        </a>
-
-        <a href="<?= BASE_URL ?>admin/invoice" class="flex items-center gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition">
-          <i class="fa-solid fa-file-invoice-dollar text-lg w-5"></i>
-          <span class="sidebar-text">Invoices</span>
-        </a>
-      </nav>
-
-    </div>
-
-    <div class="p-3 border-t border-slate-800 hidden md:block">
-      <button id="toggleSidebarBtn" class="w-full flex items-center justify-center gap-2 py-2 text-xs font-semibold text-slate-400 bg-slate-800 hover:bg-slate-700 hover:text-white rounded-lg transition">
-        <i class="fa-solid fa-angles-left text-sm" id="collapseIcon"></i>
-        <span class="sidebar-text">Collapse Menu</span>
-      </button>
-    </div>
-  </aside>
+  <?php
+      $activePage = 'cashbook';
+      include __DIR__ . '/includes/sidebar.php';
+  ?>
 
   <!-- MAIN CONTAINER -->
   <div class="flex-1 flex flex-col h-full overflow-y-auto w-full">
 
-    <header class="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-sm">
-      <div class="px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
-        <div class="flex items-center gap-3">
-          <!-- Mobile Drawer Toggle Button -->
-          <button id="mobileSidebarToggle" class="md:hidden p-2 text-slate-600 hover:text-slate-900 rounded-lg focus:bg-slate-100">
-            <i class="fa-solid fa-bars text-xl"></i>
-          </button>
-          <div>
-            <h2 class="text-sm sm:text-base font-bold text-slate-800 leading-tight">Cash Book Ledger</h2>
-            <p class="text-[11px] sm:text-xs text-slate-500 hidden sm:block">Track daily income debits, driver payouts, and operational expenses</p>
-          </div>
-        </div>
-
-        <div class="flex items-center gap-2 sm:gap-3">
-          <!-- Right: Actions & User -->
-          <div class="flex items-center gap-2 sm:gap-4 shrink-0">
-          
-          <!-- NOTIFICATION BELL & SLIDE-DOWN PANEL -->
-          <div class="relative" id="notificationWrapper">
-            <button id="notificationBellBtn" class="relative p-2 text-slate-600 hover:text-indigo-600 rounded-full hover:bg-slate-100 transition focus:outline-none">
-              <i class="fa-regular fa-bell text-lg"></i>
-              <!-- Dynamic Count Badge (Hidden when 0) -->
-              <span id="notificationBadge" class="hidden absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 bg-rose-600 text-white text-[10px] font-bold rounded-full flex items-center justify-center shadow-sm">
-                0
-              </span>
-            </button>
-
-            <!-- Slide-Down Notification Panel -->
-            <div id="notificationDropdown" class="hidden absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-xl shadow-xl border border-slate-200 overflow-hidden z-50">
-              <div class="px-4 py-3 bg-slate-900 text-white flex items-center justify-between">
-                <div class="flex items-center gap-2">
-                  <i class="fa-solid fa-bell text-indigo-400 text-xs"></i>
-                  <span class="text-xs font-bold uppercase tracking-wider">Due Reminders</span>
-                </div>
-                <span id="dropdownDueCountText" class="text-[11px] bg-indigo-600 px-2 py-0.5 rounded-full font-semibold">0 Active</span>
+      <header class="bg-white border-b border-slate-200 sticky top-0 z-20 shadow-sm">
+          <div class="px-4 sm:px-6 h-16 flex items-center justify-between gap-2">
+              <div class="flex items-center gap-3">
+                  <!-- Mobile Drawer Toggle Button -->
+                  <button id="mobileSidebarToggle" class="md:hidden p-2 text-slate-600 hover:text-slate-900 rounded-lg focus:bg-slate-100">
+                      <i class="fa-solid fa-bars text-xl"></i>
+                  </button>
+                  <div>
+                      <h2 class="text-sm sm:text-base font-bold text-slate-800 leading-tight">Cash Book Ledger</h2>
+                      <p class="text-[11px] sm:text-xs text-slate-500 hidden sm:block">Track daily income debits, driver payouts, and operational expenses</p>
+                  </div>
               </div>
 
-              <div id="notificationList" class="max-h-72 overflow-y-auto divide-y divide-slate-100">
-                <div class="p-6 text-center text-xs text-slate-400">
-                  No due reminders at the moment.
-                </div>
+              <div class="flex items-center gap-2 sm:gap-3">
+                  <!-- Right: Actions & User -->
+                  <div class="flex items-center gap-2 sm:gap-4 shrink-0">
+                      <?php
+                          include __DIR__ . '/includes/actions_bar.php';
+                      ?>            
+                  </div>
               </div>
-            </div>
           </div>
+      </header>
 
-          <!-- User Profile -->
-            <div class="flex items-center gap-2 sm:gap-3">
-                <div class="w-9 h-9 rounded-full bg-indigo-100 text-indigo-700 font-semibold flex items-center justify-center text-sm border border-indigo-200 shrink-0">
-                CTL
+      <main class="p-4 sm:p-6 space-y-6 max-w-7xl w-full mx-auto">
+
+        <?php if ($flash['text'] !== ''): ?>
+                <div class="p-3.5 rounded-xl border text-sm font-medium flex items-center gap-2
+                    <?= $flash['type'] === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-rose-50 border-rose-200 text-rose-700' ?>">
+                    <i class="fa-solid <?= $flash['type'] === 'success' ? 'fa-circle-check' : 'fa-circle-exclamation' ?>"></i>
+                    <span><?= htmlspecialchars($flash['text']) ?></span>
                 </div>
-                <div class="hidden sm:block text-left">
-                <p class="text-sm font-medium text-slate-700 leading-tight">Ceylon T.</p>
-                <p class="text-xs text-slate-500">Administrator</p>
+            <?php endif; ?>
+
+            <!-- OVERALL CASH FLOW & CURRENT BALANCE (ALL-TIME) -->
+            <div>
+                <div class="flex items-center justify-between mb-2.5">
+                    <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Overall Cash Flow (All-Time)</h3>
+                    <span class="text-xs text-slate-400"><?= (int)$overall['total_count'] ?> total transactions</span>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <!-- Total Debit -->
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex items-start justify-between">
+                        <div>
+                            <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Total Debit (Income In)</p>
+                            <p class="text-2xl font-bold text-emerald-600 mt-1.5">LKR <?= number_format($overallDebit, 2) ?></p>
+                            <p class="text-xs text-slate-400 mt-1">All cash receipts &amp; incoming transfers</p>
+                        </div>
+                        <div class="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-arrow-trend-up text-lg"></i>
+                        </div>
+                    </div>
+
+                    <!-- Total Credit -->
+                    <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex items-start justify-between">
+                        <div>
+                            <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Total Credit (Expenses Out)</p>
+                            <p class="text-2xl font-bold text-rose-600 mt-1.5">LKR <?= number_format($overallCredit, 2) ?></p>
+                            <p class="text-xs text-slate-400 mt-1">All payouts, fuel, driver &amp; operational costs</p>
+                        </div>
+                        <div class="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-arrow-trend-down text-lg"></i>
+                        </div>
+                    </div>
+
+                    <!-- Current Balance -->
+                    <div class="bg-slate-900 text-white rounded-2xl border border-slate-800 p-5 shadow-sm flex items-start justify-between">
+                        <div>
+                            <p class="text-xs font-semibold uppercase tracking-wide text-slate-400">Current Balance</p>
+                            <p class="text-2xl font-bold mt-1.5 <?= $currentBalance >= 0 ? 'text-white' : 'text-rose-400' ?>">
+                                LKR <?= number_format($currentBalance, 2) ?>
+                            </p>
+                            <p class="text-xs text-slate-400 mt-1">Overall net cash position</p>
+                        </div>
+                        <div class="w-10 h-10 rounded-xl bg-indigo-600/30 text-indigo-300 flex items-center justify-center shrink-0">
+                            <i class="fa-solid fa-scale-balanced text-lg"></i>
+                        </div>
+                    </div>
                 </div>
             </div>
-        </div>
-      </div>
-    </header>
 
-    <main class="p-4 sm:p-6 space-y-6 max-w-7xl w-full mx-auto">
-
-      <!-- ALERTS -->
-      <?php if (!empty($successMsg)): ?>
-        <div class="p-4 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs rounded-xl flex items-center gap-2">
-          <i class="fa-solid fa-circle-check text-emerald-500 text-sm"></i>
-          <span><?= htmlspecialchars($successMsg) ?></span>
-        </div>
-      <?php endif; ?>
-
-      <?php if (!empty($errorMsg)): ?>
-        <div class="p-4 bg-rose-50 border border-rose-200 text-rose-700 text-xs rounded-xl flex items-center gap-2">
-          <i class="fa-solid fa-circle-exclamation text-rose-500 text-sm"></i>
-          <span><?= htmlspecialchars($errorMsg) ?></span>
-        </div>
-      <?php endif; ?>
-
-      <!-- FINANCIAL KPI SUMMARY CARDS -->
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-5">
-        
-        <!-- Total Debit Card -->
-        <div class="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
-          <div class="flex justify-between items-start">
-            <div>
-              <p class="text-xs font-semibold uppercase text-slate-500 tracking-wider">Total Debit (Income In)</p>
-              <h3 class="text-xl sm:text-2xl font-black text-emerald-600 mt-1">LKR <?= number_format($totalDebit, 2) ?></h3>
+            <!-- MONTHLY BREAKDOWN TABLE -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-regular fa-calendar-days text-indigo-600"></i>
+                        <h3 class="text-sm font-bold text-slate-800">Monthly Breakdown &mdash; <?= $selectedYear ?></h3>
+                    </div>
+                    <span class="text-xs text-slate-500">Click a month to filter entries below</span>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-left">
+                        <thead class="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500 font-semibold">
+                            <tr>
+                                <th class="px-5 py-3">Month</th>
+                                <th class="px-5 py-3 text-right">Debit (In)</th>
+                                <th class="px-5 py-3 text-right">Credit (Out)</th>
+                                <th class="px-5 py-3 text-right">Monthly Net</th>
+                                <th class="px-5 py-3 text-center">Entries</th>
+                                <th class="px-5 py-3 text-right">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <?php if (empty($monthlyBreakdown)): ?>
+                                <tr>
+                                    <td colspan="6" class="px-5 py-8 text-center text-sm text-slate-400">
+                                        No cash book records found for <?= $selectedYear ?>.
+                                    </td>
+                                </tr>
+                            <?php else: ?>
+                                <?php foreach ($monthlyBreakdown as $m): ?>
+                                    <?php
+                                    $mNum = str_pad((string)$m['month_num'], 2, '0', STR_PAD_LEFT);
+                                    $mNet = (float)$m['debit_total'] - (float)$m['credit_total'];
+                                    $isSelected = ($selectedMonth === $mNum);
+                                    $isCurrentM = ("{$selectedYear}-{$mNum}" === $currentYm);
+                                    ?>
+                                    <tr class="<?= $isSelected ? 'bg-indigo-50/60' : 'hover:bg-slate-50/70' ?> transition">
+                                        <td class="px-5 py-3 font-semibold text-slate-900 whitespace-nowrap">
+                                            <?= htmlspecialchars($m['month_label']) ?>
+                                            <?php if ($isCurrentM): ?>
+                                                <span class="ml-2 inline-flex px-2 py-0.5 text-[10px] font-semibold uppercase rounded-full bg-emerald-100 text-emerald-700">Current</span>
+                                            <?php endif; ?>
+                                        </td>
+                                        <td class="px-5 py-3 text-right font-semibold text-emerald-600 whitespace-nowrap">
+                                            LKR <?= number_format((float)$m['debit_total'], 2) ?>
+                                        </td>
+                                        <td class="px-5 py-3 text-right font-semibold text-rose-600 whitespace-nowrap">
+                                            LKR <?= number_format((float)$m['credit_total'], 2) ?>
+                                        </td>
+                                        <td class="px-5 py-3 text-right font-bold whitespace-nowrap <?= $mNet >= 0 ? 'text-indigo-600' : 'text-rose-600' ?>">
+                                            LKR <?= number_format($mNet, 2) ?>
+                                        </td>
+                                        <td class="px-5 py-3 text-center text-xs text-slate-500">
+                                            <?= (int)$m['tx_count'] ?>
+                                        </td>
+                                        <td class="px-5 py-3 text-right whitespace-nowrap">
+                                            <a href="cashbook.php?year=<?= $selectedYear ?>&month=<?= $mNum ?>"
+                                               class="px-3 py-1 text-xs font-medium rounded-lg transition <?= $isSelected ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700' ?>">
+                                                <?= $isSelected ? 'Viewing' : 'View' ?>
+                                            </a>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
             </div>
-            <div class="p-2.5 bg-emerald-50 text-emerald-600 rounded-lg shrink-0"><i class="fa-solid fa-arrow-down-left text-lg sm:text-xl"></i></div>
-          </div>
-          <p class="text-xs text-slate-500 font-medium mt-3">All cash receipts & incoming transfers</p>
-        </div>
 
-        <!-- Total Credit Card -->
-        <div class="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
-          <div class="flex justify-between items-start">
-            <div>
-              <p class="text-xs font-semibold uppercase text-slate-500 tracking-wider">Total Credit (Expenses Out)</p>
-              <h3 class="text-xl sm:text-2xl font-black text-rose-600 mt-1">LKR <?= number_format($totalCredit, 2) ?></h3>
+            <!-- FILTER BAR -->
+            <form method="GET" action="cashbook.php" class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-end justify-between gap-4">
+                <div class="flex flex-wrap items-end gap-3">
+                    <div>
+                        <label class="block text-[11px] font-semibold text-slate-500 uppercase mb-1">Year</label>
+                        <select name="year" onchange="this.form.submit()"
+                                class="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                            <?php foreach ($years as $yr): ?>
+                                <option value="<?= (int)$yr ?>" <?= (int)$yr === $selectedYear ? 'selected' : '' ?>><?= (int)$yr ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block text-[11px] font-semibold text-slate-500 uppercase mb-1">Month</label>
+                        <select name="month" onchange="this.form.submit()"
+                                class="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                            <option value="all" <?= $selectedMonth === 'all' ? 'selected' : '' ?>>All Months</option>
+                            <?php foreach ($monthsList as $num => $name): ?>
+                                <option value="<?= $num ?>" <?= $selectedMonth === $num ? 'selected' : '' ?>><?= $name ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="block text-[11px] font-semibold text-slate-500 uppercase mb-1">Type</label>
+                        <select name="type" onchange="this.form.submit()"
+                                class="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                            <option value="">All Types</option>
+                            <option value="debit" <?= $selectedType === 'debit' ? 'selected' : '' ?>>Debit (In)</option>
+                            <option value="credit" <?= $selectedType === 'credit' ? 'selected' : '' ?>>Credit (Out)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="flex flex-col items-end gap-1.5">
+                    <div class="flex items-center gap-2">
+                        <button type="button" id="btnExportCsv"
+                                class="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs sm:text-sm font-semibold rounded-lg shadow-sm transition flex items-center gap-1.5">
+                            <i class="fa-solid fa-file-csv text-emerald-600"></i>
+                            <span>Export CSV</span>
+                        </button>
+                        <button type="button" id="btnAddEntry"
+                                class="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold rounded-lg shadow-sm transition flex items-center gap-2">
+                            <i class="fa-solid fa-plus"></i>
+                            <span>Add Entry</span>
+                        </button>
+                    </div>
+                    <span class="text-[11px] text-slate-400">Showing <?= count($entries) ?> record(s)</span>
+                </div>
+            </form>
+
+            <!-- LEDGER ENTRY LOGS TABLE -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-list-ul text-indigo-600"></i>
+                        <h3 class="text-sm font-bold text-slate-800">Cash Book Entry Logs</h3>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
+                            In: LKR <?= number_format($periodDebit, 2) ?>
+                        </span>
+                        <span class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 font-semibold border border-rose-200">
+                            Out: LKR <?= number_format($periodCredit, 2) ?>
+                        </span>
+                        <span class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-bold border border-indigo-200">
+                            Net: LKR <?= number_format($periodNet, 2) ?>
+                        </span>
+                        <span class="ml-1 text-[11px] text-slate-500 hidden sm:inline">
+                            <i class="fa-solid fa-lock text-slate-400 mr-1"></i> Past months are read-only
+                        </span>
+                    </div>
+                </div>
+
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-left">
+                        <thead class="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500 font-semibold">
+                            <tr>
+                                <th class="px-5 py-3.5">Date</th>
+                                <th class="px-5 py-3.5">Reference / Category</th>
+                                <th class="px-5 py-3.5">Description</th>
+                                <th class="px-5 py-3.5 text-right">Debit (In)</th>
+                                <th class="px-5 py-3.5 text-right">Credit (Out)</th>
+                                <th class="px-5 py-3.5 text-right">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <?php if (empty($entries)): ?>
+                                <tr>
+                                    <td colspan="6" class="px-5 py-10 text-center text-sm text-slate-400">
+                                        No entries match the selected filters.
+                                    </td>
+                                </tr>
+                            <?php else: ?>
+                                <?php foreach ($entries as $row): ?>
+                                    <?php
+                                    $isEditable = (date('Y-m', strtotime($row['transaction_date'])) === $currentYm);
+                                    ?>
+                                    <tr class="hover:bg-slate-50/70 transition">
+                                        <td class="px-5 py-3.5 whitespace-nowrap font-medium text-slate-800">
+                                            <?= htmlspecialchars(date('M d, Y', strtotime($row['transaction_date']))) ?>
+                                        </td>
+                                        <td class="px-5 py-3.5">
+                                            <div class="font-semibold text-slate-900"><?= htmlspecialchars($row['category']) ?></div>
+                                            <div class="text-xs text-slate-400">Ref: <?= htmlspecialchars($row['reference_no'] ?: '-') ?></div>
+                                        </td>
+                                        <td class="px-5 py-3.5 text-slate-600 max-w-xs">
+                                            <?= htmlspecialchars($row['description'] ?: '-') ?>
+                                        </td>
+                                        <td class="px-5 py-3.5 text-right font-semibold text-emerald-600 whitespace-nowrap">
+                                            <?= $row['type'] === 'debit' ? 'LKR ' . number_format((float)$row['amount'], 2) : '-' ?>
+                                        </td>
+                                        <td class="px-5 py-3.5 text-right font-semibold text-rose-600 whitespace-nowrap">
+                                            <?= $row['type'] === 'credit' ? 'LKR ' . number_format((float)$row['amount'], 2) : '-' ?>
+                                        </td>
+                                        <td class="px-5 py-3.5 text-right whitespace-nowrap">
+                                            <?php if ($isEditable): ?>
+                                                <button type="button"
+                                                        class="btnEditEntry px-3 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition"
+                                                        data-id="<?= (int)$row['id'] ?>"
+                                                        data-date="<?= htmlspecialchars($row['transaction_date']) ?>"
+                                                        data-type="<?= htmlspecialchars($row['type']) ?>"
+                                                        data-category="<?= htmlspecialchars($row['category']) ?>"
+                                                        data-reference="<?= htmlspecialchars($row['reference_no'] ?? '') ?>"
+                                                        data-description="<?= htmlspecialchars($row['description'] ?? '') ?>"
+                                                        data-amount="<?= htmlspecialchars($row['amount']) ?>">
+                                                    <i class="fa-solid fa-pen mr-1"></i> Edit
+                                                </button>
+                                            <?php else: ?>
+                                                <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 text-slate-400" title="Past months are locked">
+                                                    <i class="fa-solid fa-lock text-[10px]"></i> Locked
+                                                </span>
+                                            <?php endif; ?>
+                                        </td>
+                                    </tr>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+                        </tbody>
+                    </table>
+                </div>
             </div>
-            <div class="p-2.5 bg-rose-50 text-rose-600 rounded-lg shrink-0"><i class="fa-solid fa-arrow-up-right text-lg sm:text-xl"></i></div>
-          </div>
-          <p class="text-xs text-slate-500 font-medium mt-3">All payouts, fuel, driver & operational costs</p>
-        </div>
 
-        <!-- Net Cash Balance Card -->
-        <div class="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
-          <div class="flex justify-between items-start">
-            <div>
-              <p class="text-xs font-semibold uppercase text-slate-500 tracking-wider">Net Cash Balance</p>
-              <h3 class="text-xl sm:text-2xl font-black <?= $netBalance >= 0 ? 'text-indigo-600' : 'text-rose-600' ?> mt-1">
-                LKR <?= number_format($netBalance, 2) ?>
-              </h3>
+      </main>
+
+      <!-- REMINDER DETAIL & ACTION POPUP MODAL -->
+      <?php
+          include __DIR__ . '/includes/reminder_model.php';
+      ?>
+
+      <!-- Add / Edit Entry Modal -->
+    <div id="entryModal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm hidden items-center justify-center p-4 z-50">
+        <div class="bg-white w-full max-w-lg rounded-2xl shadow-xl overflow-hidden">
+            <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                <h3 id="entryModalTitle" class="text-base font-bold text-slate-900">Add Cash Book Entry</h3>
+                <button type="button" class="closeModal text-slate-400 hover:text-slate-600">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
             </div>
-            <div class="p-2.5 bg-indigo-50 text-indigo-600 rounded-lg shrink-0"><i class="fa-solid fa-scale-balanced text-lg sm:text-xl"></i></div>
-          </div>
-          <p class="text-xs text-slate-500 font-medium mt-3">Current period net position</p>
+            <form method="POST" action="cashbook.php?year=<?= $selectedYear ?>&month=<?= urlencode($selectedMonth) ?>" class="p-6 space-y-4">
+                <input type="hidden" name="action" value="save_entry">
+                <input type="hidden" name="id" id="entryId" value="0">
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-700 mb-1">Transaction Date *</label>
+                        <input type="date" name="transaction_date" id="entryDate" required
+                               value="<?= date('Y-m-d') ?>"
+                               class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-700 mb-1">Type *</label>
+                        <select name="type" id="entryType" required
+                                class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                            <option value="debit">Debit (Inflow / Income)</option>
+                            <option value="credit">Credit (Outflow / Expense)</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-700 mb-1">Category *</label>
+                        <input type="text" name="category" id="entryCategory" required
+                               placeholder="e.g. Tour Payment, Fuel, Driver Charges"
+                               class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-700 mb-1">Amount (LKR) *</label>
+                        <input type="number" name="amount" id="entryAmount" required step="0.01" min="0.01"
+                               placeholder="0.00"
+                               class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Reference No.</label>
+                    <input type="text" name="reference_no" id="entryReference"
+                           placeholder="Booking Order #, Receipt #, or Voucher #"
+                           class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1">Description</label>
+                    <textarea name="description" id="entryDescription" rows="2"
+                              placeholder="Optional notes or guest/driver details"
+                              class="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+                </div>
+
+                <div class="pt-2 flex items-center justify-end gap-2">
+                    <button type="button" class="closeModal px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-lg transition">Cancel</button>
+                    <button type="submit" class="px-5 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm transition">Save Entry</button>
+                </div>
+            </form>
         </div>
-
-      </div>
-
-      <!-- FILTER BAR -->
-      <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
-        <form method="GET" class="flex flex-wrap items-center gap-3 w-full sm:w-auto">
-          <div>
-            <label for="year" class="block text-[11px] font-semibold uppercase text-slate-500">Year</label>
-            <select name="year" id="year" onchange="this.form.submit()" class="text-xs border border-slate-300 rounded-lg px-3 py-1.5 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              <?php 
-              $currentYear = (int)date('Y');
-              for ($y = $currentYear; $y >= $currentYear - 4; $y--): ?>
-                <option value="<?= $y ?>" <?= $selectedYear === $y ? 'selected' : '' ?>><?= $y ?></option>
-              <?php endfor; ?>
-            </select>
-          </div>
-
-          <div>
-            <label for="month" class="block text-[11px] font-semibold uppercase text-slate-500">Month</label>
-            <select name="month" id="month" onchange="this.form.submit()" class="text-xs border border-slate-300 rounded-lg px-3 py-1.5 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              <option value="0" <?= $selectedMonth === 0 ? 'selected' : '' ?>>All Months</option>
-              <?php 
-              $months = [1=>'Jan', 2=>'Feb', 3=>'Mar', 4=>'Apr', 5=>'May', 6=>'Jun', 7=>'Jul', 8=>'Aug', 9=>'Sep', 10=>'Oct', 11=>'Nov', 12=>'Dec'];
-              foreach ($months as $num => $name): ?>
-                <option value="<?= $num ?>" <?= $selectedMonth === $num ? 'selected' : '' ?>><?= $name ?></option>
-              <?php endforeach; ?>
-            </select>
-          </div>
-        </form>
-        <div>
-          <div class="flex items-center gap-2 sm:gap-3">
-            <button id="openModalBtn" class="px-3.5 py-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition flex items-center gap-1.5 shadow-sm">
-              <i class="fa-solid fa-plus"></i> <span>Add Entry</span>
-            </button>
-          </div>
-
-          <span class="text-xs font-semibold text-slate-500">
-            Showing <?= count($transactions) ?> record(s)
-          </span>
-        </div>
-      </div>
-
-      <!-- TRANSACTION LEDGER TABLE -->
-      <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div class="p-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
-          <h3 class="text-xs sm:text-sm font-bold text-slate-800 flex items-center gap-2">
-            <i class="fa-solid fa-list-ol text-indigo-600"></i> Cash Book Entry Logs
-          </h3>
-        </div>
-
-        <div class="overflow-x-auto">
-          <table class="w-full text-left text-xs sm:text-sm text-slate-600 min-w-[650px]">
-            <thead class="bg-slate-100 text-[11px] sm:text-xs font-semibold uppercase text-slate-500 border-b border-slate-200">
-              <tr>
-                <th class="px-4 sm:px-6 py-3">Date</th>
-                <th class="px-4 sm:px-6 py-3">Reference / Category</th>
-                <th class="px-4 sm:px-6 py-3">Description</th>
-                <th class="px-4 sm:px-6 py-3 text-right">Debit (In)</th>
-                <th class="px-4 sm:px-6 py-3 text-right">Credit (Out)</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-200">
-              <?php if (!empty($transactions)): ?>
-                <?php foreach ($transactions as $row): ?>
-                  <tr class="hover:bg-slate-50 transition">
-                    <td class="px-4 sm:px-6 py-3.5 font-medium text-slate-800 whitespace-nowrap">
-                      <?= date('M d, Y', strtotime($row['transaction_date'])) ?>
-                    </td>
-                    <td class="px-4 sm:px-6 py-3.5 whitespace-nowrap">
-                      <div class="font-bold text-slate-800"><?= htmlspecialchars($row['category']) ?></div>
-                      <?php if (!empty($row['reference_no'])): ?>
-                        <div class="text-[11px] text-slate-400">Ref: <?= htmlspecialchars($row['reference_no']) ?></div>
-                      <?php endif; ?>
-                    </td>
-                    <td class="px-4 sm:px-6 py-3.5 text-slate-500 max-w-xs truncate">
-                      <?= htmlspecialchars($row['description'] ?? 'N/A') ?>
-                    </td>
-                    <td class="px-4 sm:px-6 py-3.5 text-right font-bold text-emerald-600 whitespace-nowrap">
-                      <?= $row['type'] === 'debit' ? 'LKR ' . number_format($row['amount'], 2) : '-' ?>
-                    </td>
-                    <td class="px-4 sm:px-6 py-3.5 text-right font-bold text-rose-600 whitespace-nowrap">
-                      <?= $row['type'] === 'credit' ? 'LKR ' . number_format($row['amount'], 2) : '-' ?>
-                    </td>
-                  </tr>
-                <?php endforeach; ?>
-              <?php else: ?>
-                <tr>
-                  <td colspan="5" class="px-6 py-6 text-center text-slate-400">
-                    No transaction entries found for the selected filter period.
-                  </td>
-                </tr>
-              <?php endif; ?>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-    </main>
-
-    <!-- REMINDER DETAIL & ACTION POPUP MODAL -->
-    <div id="reminderDetailModal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm hidden flex items-center justify-center p-4 z-50">
-      <div class="bg-white rounded-2xl shadow-xl max-w-md w-full overflow-hidden">
-        
-        <!-- Modal Header -->
-        <div class="px-6 py-4 bg-slate-50 border-b border-slate-200 flex items-start justify-between gap-3">
-          <div>
-            <span id="modalStatusBadge" class="inline-block px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full mb-1">Pending</span>
-            <h3 id="modalRemTitle" class="text-base sm:text-lg font-bold text-slate-900 leading-snug"></h3>
-          </div>
-          <button type="button" class="closeRemModal text-slate-400 hover:text-slate-600 text-xl font-bold leading-none">&times;</button>
-        </div>
-
-        <!-- Modal Body -->
-        <div class="p-6 space-y-4 text-sm">
-          <div>
-            <p class="text-[11px] font-bold uppercase text-slate-400 tracking-wider">Scheduled For</p>
-            <p id="modalRemDateDisplay" class="text-sm font-semibold text-slate-800 mt-0.5 flex items-center gap-2">
-              <i class="fa-regular fa-clock text-indigo-600"></i>
-              <span></span>
-            </p>
-          </div>
-
-          <div>
-            <p class="text-[11px] font-bold uppercase text-slate-400 tracking-wider">Description</p>
-            <div id="modalRemDesc" class="mt-1 p-3 bg-slate-50 rounded-lg border border-slate-200/80 text-xs sm:text-sm text-slate-700 whitespace-pre-line"></div>
-          </div>
-
-          <!-- Attachment Preview / Download Box -->
-          <div id="modalAttachmentBox" class="hidden">
-            <p class="text-[11px] font-bold uppercase text-slate-400 tracking-wider mb-1">Attachment</p>
-            <a id="modalAttachmentLink" href="#" target="_blank" rel="noopener" class="flex items-center justify-between p-3 bg-indigo-50/70 hover:bg-indigo-100/70 border border-indigo-200 rounded-lg text-indigo-700 transition">
-              <div class="flex items-center gap-2.5 truncate">
-                <i class="fa-solid fa-paperclip text-indigo-600"></i>
-                <span id="modalAttachmentName" class="text-xs font-semibold truncate"></span>
-              </div>
-              <span class="text-[11px] font-bold bg-white px-2 py-0.5 rounded border border-indigo-200 shrink-0">View / Download</span>
-            </a>
-          </div>
-
-          <!-- Reschedule New Date & Time Form -->
-          <div class="pt-3 border-t border-slate-200">
-            <label class="block text-xs font-bold text-slate-700 mb-1.5">
-              Set New Date & Time (Reschedule)
-            </label>
-            <div class="flex gap-2">
-              <input type="datetime-local" id="modalNewDatetime" class="flex-1 text-xs border border-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              <button type="button" id="btnRescheduleReminder" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg transition shrink-0">
-                Update Time
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Modal Footer Actions -->
-        <div class="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
-          <button type="button" id="btnDeleteReminder" class="px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-lg transition">
-            <i class="fa-regular fa-trash-can mr-1"></i> Delete
-          </button>
-
-          <div class="flex items-center gap-2">
-            <button type="button" class="closeRemModal px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200/70 rounded-lg transition">
-              Close
-            </button>
-            <button type="button" id="btnMarkDoneReminder" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg shadow-sm transition flex items-center gap-1.5">
-              <i class="fa-solid fa-check"></i> Mark as Done
-            </button>
-          </div>
-        </div>
-
-      </div>
     </div>
+      
   </div>
 
-  <!-- ADD TRANSACTION MODAL -->
-  <div id="transactionModal" class="fixed inset-0 bg-slate-900/60 z-50 hidden flex items-center justify-center p-4">
-    <div class="bg-white rounded-xl shadow-xl border border-slate-200 max-w-lg w-full overflow-hidden">
-      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-white sticky top-0 z-10">
-        <h3 class="text-sm font-bold flex items-center gap-2">
-          <i class="fa-solid fa-wallet text-indigo-400"></i> Record Cash Transaction
-        </h3>
-        <button id="closeModalBtn" class="text-slate-400 hover:text-white transition">
-          <i class="fa-solid fa-xmark text-lg"></i>
-        </button>
-      </div>
 
-      <form method="POST" class="p-6 space-y-4">
-        <input type="hidden" name="action" value="add_transaction">
-
-        <div class="grid grid-cols-2 gap-4">
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Date *</label>
-            <input type="date" name="transaction_date" value="<?= date('Y-m-d') ?>" required class="w-full text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Transaction Type *</label>
-            <select name="type" required class="w-full text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-              <option value="debit">Debit (Income In)</option>
-              <option value="credit">Credit (Expense Out)</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 gap-4">
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Category *</label>
-            <input type="text" name="category" placeholder="e.g. Tour Advance, Fuel Cost" required class="w-full text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Amount (LKR) *</label>
-            <input type="number" step="0.01" min="0.01" name="amount" placeholder="0.00" required class="w-full text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-          </div>
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Reference No. / Voucher #</label>
-          <input type="text" name="reference_no" placeholder="e.g. ORD-1024 or INV-88" class="w-full text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500">
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Description</label>
-          <textarea name="description" rows="3" placeholder="Optional transaction details..." class="w-full text-xs border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
-        </div>
-
-        <div class="pt-2 flex justify-end gap-3">
-          <button type="button" id="cancelModalBtn" class="px-4 py-2 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition">Cancel</button>
-          <button type="submit" class="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition shadow-sm">Save Entry</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
+  <!-- jQuery -->
+  <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+  <script src="<?= BASE_URL ?>admin/js/globle.js"></script>
   <script>
-    $(document).ready(function() {
+    $(document.body).ready(function() {
+      const $modal = $('#entryModal');
 
-      // Endpoint pointing to ajax.php (change to 'ajax' if using extensionless URL rewrites)
-      const AJAX_URL = '<?= BASE_URL ?>admin/ajax';
+      $('#btnAddEntry').on('click', function () {
+          $('#entryModalTitle').text('Add Cash Book Entry');
+          $('#entryId').val('0');
+          $('#entryDate').val('<?= date('Y-m-d') ?>');
+          $('#entryType').val('debit');
+          $('#entryCategory, #entryReference, #entryDescription, #entryAmount').val('');
+          $modal.removeClass('hidden').addClass('flex');
+      });
 
-      let allRemindersCache = [];
-      let currentFilter = 'all';
-      let activeModalReminderId = null;
+      $('.btnEditEntry').on('click', function () {
+          const $b = $(this);
+          $('#entryModalTitle').text('Edit Entry #' + $b.data('id'));
+          $('#entryId').val($b.data('id'));
+          $('#entryDate').val($b.data('date'));
+          $('#entryType').val($b.data('type'));
+          $('#entryCategory').val($b.data('category'));
+          $('#entryReference').val($b.data('reference'));
+          $('#entryDescription').val($b.data('description'));
+          $('#entryAmount').val($b.data('amount'));
+          $modal.removeClass('hidden').addClass('flex');
+      });
 
-      // 1. Sidebar Toggles
-      function openMobileSidebar() {
+      $('.closeModal').on('click', function () {
+          $modal.addClass('hidden').removeClass('flex');
+      });
+
+      $modal.on('click', function (e) {
+          if (e.target === this) {
+              $modal.addClass('hidden').removeClass('flex');
+          }
+      });
+
+      $('#mobileSidebarToggle').on('click', function () {
           $('#sidebar').removeClass('-translate-x-full');
-          $('#sidebarBackdrop').removeClass('hidden');
-      }
-      function closeMobileSidebar() {
+      });
+      $('#closeSidebarBtn').on('click', function () {
           $('#sidebar').addClass('-translate-x-full');
-          $('#sidebarBackdrop').addClass('hidden');
-      }
-      $('#mobileSidebarToggle').on('click', openMobileSidebar);
-      $('#closeSidebarBtn, #sidebarBackdrop').on('click', closeMobileSidebar);
-
-      $('#toggleSidebarBtn').on('click', function() {
-          $('#sidebar').toggleClass('w-64 w-20');
-          $('.sidebar-text').toggleClass('hidden');
-          $('#collapseIcon').toggleClass('fa-angles-left fa-angles-right');
-      });
-
-      // 2. Notification Bell Slide-Down Toggle
-      $('#notificationBellBtn').on('click', function(e) {
-          e.stopPropagation();
-          $('#notificationDropdown').slideToggle(180);
-      });
-
-      // Close notification dropdown when clicking outside
-      $(document).on('click', function(e) {
-          if (!$(e.target).closest('#notificationWrapper').length) {
-              $('#notificationDropdown').slideUp(150);
-          }
-      });
-
-      // Helper: Format SQL datetime into readable format
-      function formatReadableDate(sqlDatetime) {
-          if (!sqlDatetime) return '-';
-          const d = new Date(sqlDatetime.replace(' ', 'T'));
-          if (isNaN(d.getTime())) return sqlDatetime;
-          return d.toLocaleString('en-GB', {
-              day: '2-digit', month: 'short', year: 'numeric',
-              hour: '2-digit', minute: '2-digit', hour12: true
-          });
-      }
-
-      // Helper: Format SQL datetime for <input type="datetime-local">
-      function toDatetimeLocalValue(sqlDatetime) {
-          if (!sqlDatetime) return '';
-          return sqlDatetime.replace(' ', 'T').slice(0, 16);
-      }
-
-      // Helper: Escape HTML safely
-      function escapeHtml(text) {
-          return $('<div>').text(text || '').html();
-      }
-
-      // 3. Load Reminders & Update Header Bell Badge
-      function loadReminders() {
-          $.getJSON(AJAX_URL, { action: 'fetch', filter: currentFilter }, function(res) {
-              if (res.status !== 'success') return;
-
-              allRemindersCache = res.all_reminders;
-              const dueCount = res.due_count;
-              const dueList = res.due_reminders;
-
-              // Update Header Bell Badge
-              if (dueCount > 0) {
-                  $('#notificationBadge').text(dueCount).removeClass('hidden');
-                  $('#dropdownDueCountText').text(`${dueCount} Due`);
-              } else {
-                  $('#notificationBadge').addClass('hidden');
-                  $('#dropdownDueCountText').text('0 Active');
-              }
-
-              // Populate Slide-Down Notification Panel
-              const $notifList = $('#notificationList');
-              $notifList.empty();
-
-              if (dueList.length === 0) {
-                  $notifList.html(`
-                      <div class="p-6 text-center text-xs text-slate-400">
-                          <i class="fa-regular fa-circle-check text-lg text-emerald-500 mb-1 block"></i>
-                          All caught up! No due reminders.
-                      </div>
-                  `);
-              } else {
-                  dueList.forEach(function(item) {
-                      $notifList.append(`
-                          <div class="open-reminder-modal px-4 py-3 hover:bg-indigo-50/70 cursor-pointer transition flex items-start justify-between gap-3" data-id="${item.id}">
-                              <div class="flex items-start gap-2.5 min-w-0">
-                                  <span class="w-2 h-2 rounded-full bg-rose-500 mt-1.5 shrink-0"></span>
-                                  <div class="min-w-0">
-                                      <p class="text-xs font-bold text-slate-800 truncate">${escapeHtml(item.title)}</p>
-                                      <p class="text-[11px] text-rose-600 font-medium mt-0.5">
-                                          <i class="fa-regular fa-clock mr-1"></i>${formatReadableDate(item.reminder_datetime)}
-                                      </p>
-                                  </div>
-                              </div>
-                              <i class="fa-solid fa-chevron-right text-[10px] text-slate-400 mt-1 shrink-0"></i>
-                          </div>
-                      `);
-                  });
-              }
-
-              // Populate Main Reminders Table
-              const $tbody = $('#remindersTableBody');
-              $tbody.empty();
-
-              if (res.all_reminders.length === 0) {
-                  $tbody.html(`
-                      <tr>
-                          <td colspan="4" class="px-5 py-8 text-center text-xs text-slate-400">No reminders found.</td>
-                      </tr>
-                  `);
-                  return;
-              }
-
-              res.all_reminders.forEach(function(item) {
-                  let statusBadge = '';
-                  if (item.status === 'Done') {
-                      statusBadge = `<span class="px-2.5 py-0.5 text-[11px] font-bold bg-emerald-100 text-emerald-700 rounded-full">Done</span>`;
-                  } else if (item.is_due) {
-                      statusBadge = `<span class="px-2.5 py-0.5 text-[11px] font-bold bg-rose-100 text-rose-700 rounded-full animate-pulse">Due Now</span>`;
-                  } else {
-                      statusBadge = `<span class="px-2.5 py-0.5 text-[11px] font-bold bg-amber-100 text-amber-700 rounded-full">Upcoming</span>`;
-                  }
-
-                  const attachIcon = item.has_attachment 
-                      ? `<span class="ml-1.5 text-indigo-600" title="Has attachment"><i class="fa-solid fa-paperclip text-xs"></i></span>` 
-                      : '';
-
-                  $tbody.append(`
-                      <tr class="open-reminder-modal hover:bg-slate-50 cursor-pointer transition ${item.status === 'Done' ? 'opacity-65' : ''}" data-id="${item.id}">
-                          <td class="px-5 py-3.5">
-                              <div class="font-bold text-slate-800 ${item.status === 'Done' ? 'line-through' : ''}">
-                                  ${escapeHtml(item.title)}${attachIcon}
-                              </div>
-                              ${item.description ? `<div class="text-xs text-slate-500 truncate max-w-xs mt-0.5">${escapeHtml(item.description)}</div>` : ''}
-                          </td>
-                          <td class="px-5 py-3.5 text-xs font-medium whitespace-nowrap ${item.is_due ? 'text-rose-600 font-bold' : 'text-slate-600'}">
-                              ${formatReadableDate(item.reminder_datetime)}
-                          </td>
-                          <td class="px-5 py-3.5 whitespace-nowrap">${statusBadge}</td>
-                          <td class="px-5 py-3.5 text-right whitespace-nowrap">
-                              <button type="button" class="px-2.5 py-1 text-xs font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 rounded-md transition">
-                                  Manage
-                              </button>
-                          </td>
-                      </tr>
-                  `);
-              });
-          });
-      }
-
-      // 4. Submit New Reminder Form (with File BLOB)
-      $('#addReminderForm').on('submit', function(e) {
-          e.preventDefault();
-          const $btn = $('#saveReminderBtn');
-          $btn.prop('disabled', true).find('span').text('Saving...');
-
-          const formData = new FormData(this);
-          formData.append('action', 'save');
-
-          $.ajax({
-              url: `${AJAX_URL}?action=save`,
-              type: 'POST',
-              data: formData,
-              processData: false,
-              contentType: false,
-              dataType: 'json',
-              success: function(res) {
-                  if (res.status === 'success') {
-                      $('#addReminderForm')[0].reset();
-                      loadReminders();
-                  } else {
-                      alert(res.message || 'Failed to save reminder.');
-                  }
-              },
-              error: function() {
-                  alert('Server error while saving reminder.');
-              },
-              complete: function() {
-                  $btn.prop('disabled', false).find('span').text('Save Reminder');
-              }
-          });
-      });
-
-      // 5. Open Reminder Detail Popup Modal
-      $(document).on('click', '.open-reminder-modal', function() {
-          const id = $(this).data('id');
-          const item = allRemindersCache.find(r => r.id == id);
-          if (!item) return;
-
-          activeModalReminderId = item.id;
-          $('#notificationDropdown').slideUp(120);
-
-          $('#modalRemTitle').text(item.title);
-          $('#modalRemDateDisplay span').text(formatReadableDate(item.reminder_datetime));
-          $('#modalRemDesc').text(item.description && item.description.trim() !== '' ? item.description : 'No description provided.');
-          $('#modalNewDatetime').val(toDatetimeLocalValue(item.reminder_datetime));
-
-          if (item.status === 'Done') {
-              $('#modalStatusBadge').text('Done').attr('class', 'inline-block px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full mb-1 bg-emerald-100 text-emerald-700');
-              $('#btnMarkDoneReminder').addClass('hidden');
-          } else {
-              $('#modalStatusBadge').text(item.is_due ? 'Due Now' : 'Pending').attr('class', 'inline-block px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full mb-1 bg-rose-100 text-rose-700');
-              $('#btnMarkDoneReminder').removeClass('hidden');
-          }
-
-          if (item.has_attachment) {
-              $('#modalAttachmentName').text(item.attachment_name);
-              $('#modalAttachmentLink').attr('href', `${AJAX_URL}?download_attachment=${item.id}`);
-              $('#modalAttachmentBox').removeClass('hidden');
-          } else {
-              $('#modalAttachmentBox').addClass('hidden');
-          }
-
-          $('#reminderDetailModal').removeClass('hidden');
-      });
-
-      // Close Modal
-      $('.closeRemModal').on('click', function() {
-          $('#reminderDetailModal').addClass('hidden');
-          activeModalReminderId = null;
-      });
-
-      // 6. Reschedule (Set New Date & Time)
-      $('#btnRescheduleReminder').on('click', function() {
-          const newDatetime = $('#modalNewDatetime').val();
-          if (!activeModalReminderId || !newDatetime) {
-              alert('Please select a valid date and time.');
-              return;
-          }
-
-          $.post(`${AJAX_URL}?action=reschedule`, {
-              action: 'reschedule',
-              id: activeModalReminderId,
-              reminder_datetime: newDatetime
-          }, function(res) {
-              if (res.status === 'success') {
-                  $('#reminderDetailModal').addClass('hidden');
-                  loadReminders();
-              } else {
-                  alert(res.message || 'Error updating reminder.');
-              }
-          }, 'json');
-      });
-
-      // 7. Mark as Done
-      $('#btnMarkDoneReminder').on('click', function() {
-          if (!activeModalReminderId) return;
-
-          $.post(`${AJAX_URL}?action=mark_done`, {
-              action: 'mark_done',
-              id: activeModalReminderId
-          }, function(res) {
-              if (res.status === 'success') {
-                  $('#reminderDetailModal').addClass('hidden');
-                  loadReminders();
-              } else {
-                  alert(res.message || 'Error updating status.');
-              }
-          }, 'json');
-      });
-
-      // 8. Delete Reminder
-      $('#btnDeleteReminder').on('click', function() {
-          if (!activeModalReminderId) return;
-          if (!confirm('Are you sure you want to delete this reminder?')) return;
-
-          $.post(`${AJAX_URL}?action=delete`, {
-              action: 'delete',
-              id: activeModalReminderId
-          }, function(res) {
-              if (res.status === 'success') {
-                  $('#reminderDetailModal').addClass('hidden');
-                  loadReminders();
-              } else {
-                  alert(res.message || 'Error deleting reminder.');
-              }
-          }, 'json');
-      });
-
-      // Initial Load & Auto-Poll every 30 seconds
-      loadReminders();
-      setInterval(loadReminders, 30000);
-
-      // Sidebar Controls
-      $('#mobileSidebarToggle').on('click', function() {
-        $('#sidebar').removeClass('-translate-x-full');
-        $('#sidebarBackdrop').removeClass('hidden');
-      });
-
-      $('#closeSidebarBtn, #sidebarBackdrop').on('click', function() {
-        $('#sidebar').addClass('-translate-x-full');
-        $('#sidebarBackdrop').addClass('hidden');
-      });
-
-      $('#toggleSidebarBtn').on('click', function() {
-        $('#sidebar').toggleClass('w-64 w-20');
-        $('.sidebar-text').toggleClass('hidden');
-        $('#collapseIcon').toggleClass('fa-angles-left fa-angles-right');
-      });
-
-      // Modal Controls
-      $('#openModalBtn').on('click', function() {
-        $('#transactionModal').removeClass('hidden');
-      });
-
-      $('#closeModalBtn, #cancelModalBtn').on('click', function() {
-        $('#transactionModal').addClass('hidden');
       });
     });
   </script>
