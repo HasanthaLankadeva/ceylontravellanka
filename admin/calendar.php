@@ -205,15 +205,22 @@
               const isToday = today.getFullYear() === year && today.getMonth() === month && today.getDate() === day;
 
               let cellHtml = `
-                <div class="day-cell p-2 transition hover:bg-slate-50 ${isToday ? 'bg-indigo-50/40' : ''}">
+                <div class="day-cell p-2 transition hover:bg-slate-50 cursor-pointer ${isToday ? 'bg-indigo-50/40' : ''}" data-day-url="day_view?date=${dateStr}">
                   <div class="text-right">
-                    <span class="text-xs font-semibold ${isToday ? 'bg-indigo-600 text-white px-2 py-0.5 rounded-full' : 'text-slate-500'}">${day}</span>
+                    <a href="day_view?date=${dateStr}" class="inline-block text-xs font-semibold hover:underline ${isToday ? 'bg-indigo-600 text-white px-2 py-0.5 rounded-full' : 'text-slate-500'}">${day}</a>
                   </div>
                   <div class="mt-1 space-y-1 event-container" data-date="${dateStr}"></div>
                 </div>
               `;
               grid.append(cellHtml);
             }
+
+            // Click empty area of a day cell to open Day View
+            $(document).on('click', '.day-cell[data-day-url]', function(e) {
+              if ($(e.target).closest('.tour-item, a').length === 0) {
+                window.location.href = $(this).data('day-url');
+              }
+            });
 
             // 3. Render Badges with Transfer Details attached
             tourEvents.forEach(function(tour) {
@@ -330,7 +337,7 @@
                 let cleanDriverPhone = drivermobile.replace(/[^0-9]/g, '');
                 driverContactHtml = `
                   <a href="https://wa.me/${cleanDriverPhone}" target="_blank" rel="noopener" class="inline-flex items-center text-emerald-600 hover:underline font-medium">
-                    ${mobile} 
+                    ${drivermobile} 
                     <span class="ml-1 text-xs bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded font-semibold">WhatsApp</span>
                   </a>`;
               } else {
