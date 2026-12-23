@@ -106,6 +106,9 @@ $queryYear  = (int)$dt->format('Y');
         <button type="button" data-filter="end" class="filter-pill px-3 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition">
           Tour Ends (<span id="countEnd">0</span>)
         </button>
+        <button type="button" data-filter="unassigned" class="filter-pill px-3 py-1.5 rounded-full text-xs font-semibold bg-white border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition">
+          Unassigned (<span id="countUnassigned">0</span>)
+        </button>
       </div>
 
       <!-- Loading State -->
@@ -184,8 +187,10 @@ $queryYear  = (int)$dt->format('Y');
              </div>`
           : '';
 
+        const isUnassigned = !t.driver_name || t.driver_name.trim() === '' || t.driver_name.trim().toLowerCase() === 'unassigned';
+
         return `
-          <div class="event-card bg-white rounded-2xl border border-slate-200 border-l-4 ${borderMap[item.kind]} shadow-sm p-4 sm:p-5 flex flex-col justify-between" data-kind="${item.kind}">
+          <div class="event-card bg-white rounded-2xl border border-slate-200 border-l-4 ${borderMap[item.kind]} shadow-sm p-4 sm:p-5 flex flex-col justify-between" data-kind="${item.kind}" data-unassigned="${isUnassigned ? '1' : '0'}">
             <div>
               <!-- Card Header -->
               <div class="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
@@ -240,7 +245,11 @@ $queryYear  = (int)$dt->format('Y');
         const $container = $('#dayEventsContainer');
         $container.empty();
 
-        const filtered = filter === 'all' ? dayItems : dayItems.filter(i => i.kind === filter);
+        const filtered = filter === 'all'
+            ? dayItems
+            : (filter === 'unassigned'
+                ? dayItems.filter(i => i.unassigned)
+                : dayItems.filter(i => i.kind === filter));
         if (filtered.length === 0) {
           $container.addClass('hidden');
           $('#emptyState').removeClass('hidden');
@@ -265,54 +274,62 @@ $queryYear  = (int)$dt->format('Y');
             return;
           }
 
-          let cStart = 0, cTransfer = 0, cEnd = 0;
+          let cStart = 0, cTransfer = 0, cEnd = 0, cUnassigned = 0;
 
-          response.data.forEach(function (tour) {
+            response.data.forEach(function (tour) {
             const isMulti = tour.tour_start_date && tour.tour_end_date && (tour.tour_start_date !== tour.tour_end_date);
             const dateRange = `${tour.tour_start_date}${isMulti ? ' to ' + tour.tour_end_date : ''}`;
+            const isUnassigned = !tour.driver_name || tour.driver_name.trim() === '' || tour.driver_name.trim().toLowerCase() === 'unassigned';
 
             if (tour.tour_start_date === targetDate) {
-              cStart++;
-              dayItems.push({
+                cStart++;
+                if (isUnassigned) cUnassigned++;
+                dayItems.push({
                 kind: 'start',
                 label: isMulti ? 'Multi-Day Tour' : 'Single-Day Tour',
                 title: tour.tour_title || 'Tour Details',
                 dates: dateRange,
+                unassigned: isUnassigned,
                 tour: tour
-              });
+                });
             }
 
             if (Array.isArray(tour.transfers)) {
-              tour.transfers.forEach(function (tr) {
+                tour.transfers.forEach(function (tr) {
                 if (tr.date === targetDate) {
-                  cTransfer++;
-                  dayItems.push({
+                    cTransfer++;
+                    if (isUnassigned) cUnassigned++;
+                    dayItems.push({
                     kind: 'transfer',
                     label: 'Transfer',
                     title: tr.title || tr.transfer_title || 'Transfer',
                     dates: tr.date,
+                    unassigned: isUnassigned,
                     tour: tour
-                  });
+                    });
                 }
-              });
+                });
             }
 
             if (isMulti && tour.tour_end_date === targetDate) {
-              cEnd++;
-              dayItems.push({
+                cEnd++;
+                if (isUnassigned) cUnassigned++;
+                dayItems.push({
                 kind: 'end',
                 label: 'Tour End',
                 title: tour.tour_title || 'Tour Details',
                 dates: dateRange,
+                unassigned: isUnassigned,
                 tour: tour
-              });
+                });
             }
-          });
+            });
 
-          $('#countAll').text(dayItems.length);
-          $('#countStart').text(cStart);
-          $('#countTransfer').text(cTransfer);
-          $('#countEnd').text(cEnd);
+            $('#countAll').text(dayItems.length);
+            $('#countStart').text(cStart);
+            $('#countTransfer').text(cTransfer);
+            $('#countEnd').text(cEnd);
+            $('#countUnassigned').text(cUnassigned);
 
           renderItems('all');
         },
