@@ -107,16 +107,56 @@ function logActivity(PDO $pdo, string $action, string $module, string $descripti
         return;
     }
 
+    $dev = getClientDeviceInfo();
+    $device_type = $dev['device_type'];
+    $os = $dev['os'];
+    $browser = $dev['browser'];
+    $user_agent = $dev['user_agent'];
     $ip = $_SERVER['REMOTE_ADDR'] ?? null;
 
     try {
         $stmt = $pdo->prepare("
-            INSERT INTO activity_logs (user_id, action, module, description, ip_address)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO activity_logs (user_id, action, module, description, device_type, os, browser, user_agent, ip_address)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
-        $stmt->execute([$uid, $action, $module, $description, $ip]);
+        $stmt->execute([$uid, $action, $module, $description, $device_type, $os, $browser, $user_agent, $ip]);
     } catch (PDOException $e) {
         // Never break the main app if logging fails
         error_log('Activity log error: ' . $e->getMessage());
     }
+}
+
+function getClientDeviceInfo(): array {
+    $ua = substr($_SERVER['HTTP_USER_AGENT'] ?? 'Unknown', 0, 255);
+
+    if (preg_match('/tablet|ipad|playbook|silk/i', $ua)) {
+        $device = 'Tablet';
+    } elseif (preg_match('/mobile|android|iphone|ipod|blackberry|opera mini|iemobile/i', $ua)) {
+        $device = 'Mobile';
+    } else {
+        $device = 'Desktop';
+    }
+
+    $os = 'Unknown OS';
+    if (preg_match('/windows nt 10/i', $ua))          $os = 'Windows 10/11';
+    elseif (preg_match('/windows nt 6\.3/i', $ua))     $os = 'Windows 8.1';
+    elseif (preg_match('/windows/i', $ua))             $os = 'Windows';
+    elseif (preg_match('/macintosh|mac os x/i', $ua))  $os = 'macOS';
+    elseif (preg_match('/android/i', $ua))             $os = 'Android';
+    elseif (preg_match('/iphone|ipad|ipod/i', $ua))    $os = 'iOS';
+    elseif (preg_match('/linux/i', $ua))               $os = 'Linux';
+
+    $browser = 'Unknown Browser';
+    if (preg_match('/edg/i', $ua))                     $browser = 'Edge';
+    elseif (preg_match('/opr|opera/i', $ua))           $browser = 'Opera';
+    elseif (preg_match('/chrome|crios/i', $ua))        $browser = 'Chrome';
+    elseif (preg_match('/firefox|fxios/i', $ua))       $browser = 'Firefox';
+    elseif (preg_match('/safari/i', $ua))              $browser = 'Safari';
+
+    return [
+        'device_type' => $device,
+        'os'          => $os,
+        'browser'     => $browser,
+        'user_agent'  => $ua,
+    ];
 }
