@@ -1,23 +1,4 @@
 $(document).ready(function() {
-    let lastActivity = Date.now();
-    const IDLE_LIMIT_MS = 2 * 60 * 1000;
-    const PING_INTERVAL_MS = 60 * 1000;
-
-    function sendPing() {
-        const isVisible = document.visibilityState === 'visible';
-        const isActive  = (Date.now() - lastActivity) < IDLE_LIMIT_MS;
-        if (isVisible && isActive) {
-            fetch('ping', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
-        }
-    }
-
-    ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach(evt => {
-        window.addEventListener(evt, () => { lastActivity = Date.now(); }, { passive: true });
-    });
-
-    // Ping immediately on load, then every 60 seconds
-    sendPing();
-    setInterval(sendPing, PING_INTERVAL_MS);
 
     const protocol = window.location.protocol; // e.g., "http:" or "https:"
     const host = window.location.host;         // includes port if present (e.g., "localhost:8080" or "ceylontravellanka.com")
@@ -30,6 +11,26 @@ $(document).ready(function() {
 
     const $userBtn = $('#userMenuBtn');
     const $userDropdown = $('#userMenuDropdown');
+
+    let lastActivity = Date.now();
+    const IDLE_LIMIT_MS = 2 * 60 * 1000;
+    const PING_INTERVAL_MS = 60 * 1000;
+
+    function sendPing() {
+        const isVisible = document.visibilityState === 'visible';
+        const isActive  = (Date.now() - lastActivity) < IDLE_LIMIT_MS;
+        if (isVisible && isActive) {
+            fetch(`${BASE_URL}admin/ping`, { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+        }
+    }
+
+    ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach(evt => {
+        window.addEventListener(evt, () => { lastActivity = Date.now(); }, { passive: true });
+    });
+
+    // Ping immediately on load, then every 60 seconds
+    sendPing();
+    setInterval(sendPing, PING_INTERVAL_MS);
 
     $userBtn.on('click', function (e) {
         e.stopPropagation();
