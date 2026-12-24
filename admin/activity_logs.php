@@ -4,7 +4,19 @@ requireRole(['admin']); // Admin only
 require_once 'db.php'; // <-- change to your PDO connection file name
 require_once __DIR__ . '/../config/config.php';
 
-// Filters (default to today's date)
+// 1. Force Sri Lankan Time (UTC+5:30) for PHP and MySQL
+date_default_timezone_set('Asia/Colombo');
+$pdo->exec("SET time_zone = '+05:30'");
+
+// Helper to format seconds into "Xh Ym"
+function formatDuration(int $seconds): string {
+    if ($seconds <= 0) return '0m';
+    $hours = intdiv($seconds, 3600);
+    $mins  = intdiv($seconds % 3600, 60);
+    return $hours > 0 ? "{$hours}h {$mins}m" : "{$mins}m";
+}
+
+// Filters (default to today's date in Sri Lankan time)
 $filterDate   = $_GET['date'] ?? date('Y-m-d');
 $filterUserId = (int)($_GET['user_id'] ?? 0);
 $filterModule = trim($_GET['module'] ?? '');
@@ -35,6 +47,7 @@ $whereSql = implode(' AND ', $where);
 $stmt = $pdo->prepare("
     SELECT
         a.id, a.action, a.module, a.description, a.ip_address, a.created_at,
+        a.device_type, a.os, a.browser, a.user_agent,
         u.full_name, u.username, u.role
     FROM activity_logs a
     INNER JOIN users u ON u.id = a.user_id
@@ -45,20 +58,23 @@ $stmt = $pdo->prepare("
 $stmt->execute($params);
 $logs = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-// Daily summary per user for the selected date
+// 2. Daily summary per user WITH total active duration (seconds)
 $summaryStmt = $pdo->prepare("
     SELECT
         u.id, u.full_name, u.role,
         COUNT(a.id) AS total_actions,
         MIN(a.created_at) AS first_action,
-        MAX(a.created_at) AS last_action
+        MAX(a.created_at) AS last_action,
+        COALESCE(d.active_seconds, 0) AS active_seconds
     FROM activity_logs a
     INNER JOIN users u ON u.id = a.user_id
+    LEFT JOIN user_daily_activity d
+        ON d.user_id = u.id AND d.work_date = ?
     WHERE DATE(a.created_at) = ?
-    GROUP BY u.id, u.full_name, u.role
-    ORDER BY total_actions DESC
+    GROUP BY u.id, u.full_name, u.role, d.active_seconds
+    ORDER BY active_seconds DESC, total_actions DESC
 ");
-$summaryStmt->execute([$filterDate]);
+$summaryStmt->execute([$filterDate, $filterDate]);
 $dailySummary = $summaryStmt->fetchAll(PDO::FETCH_ASSOC);
 
 $moduleBadges = [
@@ -86,8 +102,6 @@ $moduleBadges = [
     </style>
 </head>
 <body class="bg-slate-100 font-sans text-slate-800 flex h-screen overflow-hidden">
-
-    <body class="bg-slate-100 font-sans text-slate-800 flex h-screen overflow-hidden">
 
     <!-- MOBILE OVERLAY BACKDROP -->
     <div id="sidebarBackdrop" class="fixed inset-0 bg-slate-900/50 z-30 hidden md:hidden"></div>
@@ -180,9 +194,14 @@ $moduleBadges = [
                                     <?= htmlspecialchars($s['role']) ?>
                                 </span>
                             </div>
-                            <p class="text-2xl font-bold text-indigo-600"><?= (int)$s['total_actions'] ?></p>
+
+                            <div class="flex items-baseline justify-between">
+                                <p class="text-2xl font-bold text-indigo-600"><?= formatDuration((int)$s['active_seconds']) ?></p>
+                                <span class="text-xs font-semibold text-slate-500"><?= (int)$s['total_actions'] ?> actions</span>
+                            </div>
+
                             <p class="text-[11px] text-slate-500 mt-1">
-                                Active: <?= date('H:i', strtotime($s['first_action'])) ?> &ndash; <?= date('H:i', strtotime($s['last_action'])) ?>
+                                Active: <?= date('h:i A', strtotime($s['first_action'])) ?> &ndash; <?= date('h:i A', strtotime($s['last_action'])) ?> (IST)
                             </p>
                         </a>
                     <?php endforeach; ?>
@@ -206,21 +225,31 @@ $moduleBadges = [
                                 <th class="px-6 py-3">Module</th>
                                 <th class="px-6 py-3">Action</th>
                                 <th class="px-6 py-3">Description</th>
+                                <th class="px-6 py-3">Device</th>
                                 <th class="px-6 py-3">IP</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-slate-100">
                             <?php if (empty($logs)): ?>
                                 <tr>
-                                    <td colspan="6" class="px-6 py-10 text-center text-sm text-slate-400">
+                                    <td colspan="7" class="px-6 py-10 text-center text-sm text-slate-400">
                                         No activities recorded for the selected filters.
                                     </td>
                                 </tr>
                             <?php else: ?>
                                 <?php foreach ($logs as $log): ?>
+                                    <?php
+                                        $devIcon = match ($log['device_type'] ?? '') {
+                                            'Mobile'  => 'fa-mobile-screen-button',
+                                            'Tablet'  => 'fa-tablet-screen-button',
+                                            'Desktop' => 'fa-desktop',
+                                            default   => 'fa-globe',
+                                        };
+                                        $deviceLabel = trim(($log['device_type'] ?? '') . (!empty($log['os']) ? ' · ' . $log['os'] : ''));
+                                    ?>
                                     <tr class="hover:bg-slate-50/70 transition">
                                         <td class="px-6 py-3.5 whitespace-nowrap font-mono text-xs text-slate-600">
-                                            <?= date('H:i:s', strtotime($log['created_at'])) ?>
+                                            <?= date('h:i:s A', strtotime($log['created_at'])) ?>
                                         </td>
                                         <td class="px-6 py-3.5 whitespace-nowrap">
                                             <div class="font-semibold text-slate-900"><?= htmlspecialchars($log['full_name']) ?></div>
@@ -236,6 +265,15 @@ $moduleBadges = [
                                         </td>
                                         <td class="px-6 py-3.5 text-slate-700">
                                             <?= htmlspecialchars($log['description']) ?>
+                                        </td>
+                                        <td class="px-6 py-3.5 whitespace-nowrap" title="<?= htmlspecialchars($log['user_agent'] ?? '') ?>">
+                                            <div class="flex items-center gap-2 text-xs text-slate-700 font-medium">
+                                                <i class="fa-solid <?= $devIcon ?> text-slate-400 w-4 text-center"></i>
+                                                <span><?= htmlspecialchars($deviceLabel ?: 'Unknown') ?></span>
+                                            </div>
+                                            <?php if (!empty($log['browser'])): ?>
+                                                <div class="text-[11px] text-slate-400 pl-6"><?= htmlspecialchars($log['browser']) ?></div>
+                                            <?php endif; ?>
                                         </td>
                                         <td class="px-6 py-3.5 whitespace-nowrap font-mono text-xs text-slate-400">
                                             <?= htmlspecialchars($log['ip_address'] ?? '-') ?>
