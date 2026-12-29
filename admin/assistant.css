@@ -1,0 +1,12 @@
+body { font-family: Inter, sans-serif; }
+.assistant-main { margin-left: 16rem; }
+@media (max-width: 767px) { .assistant-main { margin-left: 0; } }
+.assistant-conversation { min-height: 340px; max-height: 58vh; overflow-y: auto; }
+.assistant-message { display: flex; gap: 10px; align-items: flex-start; }
+.assistant-message-user { justify-content: flex-end; }
+.assistant-avatar { width: 32px; height: 32px; flex: 0 0 32px; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: #eef2ff; color: #4f46e5; }
+.assistant-bubble { max-width: min(90%, 760px); padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 14px; background: #fff; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.assistant-message-user .assistant-bubble { background: #eef2ff; border-color: #c7d2fe; }
+.suggestion { padding: 7px 11px; border: 1px solid #cbd5e1; border-radius: 999px; background: #f8fafc; color: #475569; font-size: 12px; font-weight: 600; }
+.suggestion:hover { background: #eef2ff; border-color: #a5b4fc; color: #4338ca; }
+@media (max-width: 767px) { .assistant-bubble { max-width: 94%; } }

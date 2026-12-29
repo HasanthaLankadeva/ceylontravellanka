@@ -90,6 +90,11 @@ function navClass(string $pageKey, string $activePage): string {
                 <span class="sidebar-text">Analytics &amp; Reports</span>
             </a>
 
+            <a href="<?= BASE_URL ?>admin/assistant" class="<?= navClass('assistant', $activePage) ?>">
+                <i class="fa-solid fa-wand-magic-sparkles text-lg w-5"></i>
+                <span class="sidebar-text">AI Assistant</span>
+            </a>
+
             <div class="px-3 py-2 mt-4 text-[11px] font-semibold text-slate-500 uppercase tracking-wider sidebar-text">Accounting</div>
 
             <a href="<?= BASE_URL ?>admin/cashbook" class="<?= navClass('cashbook', $activePage) ?>">
