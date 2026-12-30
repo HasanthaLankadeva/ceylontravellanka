@@ -102,6 +102,11 @@ function navClass(string $pageKey, string $activePage): string {
                 <span class="sidebar-text">Cash Book</span>
             </a>
 
+            <a href="<?= BASE_URL ?>admin/daily_profit" class="flex items-center gap-3 px-4 py-2.5 text-sm font-medium rounded-lg transition <?= ($activePage ?? '') === 'daily_profit' ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white' ?>">
+                <i class="fa-solid fa-chart-line w-5 text-center"></i>
+                <span>Daily Profit</span>
+            </a>
+
             <div class="px-3 py-2 mt-4 text-[11px] font-semibold text-slate-500 uppercase tracking-wider sidebar-text">Management</div>
 
             <a href="#" class="<?= navClass('fleet', $activePage) ?>">

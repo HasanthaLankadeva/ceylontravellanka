@@ -299,15 +299,8 @@ $activePage = 'assistant';
 
     <script>
         window.PRIVATE_ASSISTANT_CONFIG = {
-            apiUrl: <?= json_encode(
-                rtrim((string) BASE_URL, '/') . '/admin/assistant_api',
-                JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT
-            ) ?>,
-
-            csrfToken: <?= json_encode(
-                $_SESSION['assistant_csrf'],
-                JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT
-            ) ?>
+            apiUrl: <?= json_encode(rtrim((string) BASE_URL, '/') . '/admin/assistant_api', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>,
+            csrfToken: <?= json_encode($_SESSION['assistant_csrf'], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT) ?>
         };
     </script>
 
