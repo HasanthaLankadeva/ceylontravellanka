@@ -1,79 +1,147 @@
 <?php
 declare(strict_types=1);
 
+/*
+|--------------------------------------------------------------------------
+| PRIVATE ADMIN ASSISTANT API
+|--------------------------------------------------------------------------
+| Private PHP/MySQL assistant.
+| No external AI provider.
+| Read-only database access.
+|--------------------------------------------------------------------------
+*/
+
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
-header('X-Content-Type-Options: nosniff');
 
 require_once __DIR__ . '/auth.php';
+
 requireLoginAjax();
+
+/*
+|--------------------------------------------------------------------------
+| ROLE ACCESS
+|--------------------------------------------------------------------------
+*/
+
+requireRoleAjax(['admin', 'manager', 'staff']);
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    assistantReply(405, [
+        'ok' => false,
+        'message' => 'Method not allowed.'
+    ]);
+}
+
+$question = trim((string)($_POST['question'] ?? ''));
+
+if ($question === '') {
+    assistantReply(400, [
+        'ok' => false,
+        'message' => 'Please enter a question.'
+    ]);
+}
+
+if (strlen($question) > 1000) {
+    assistantReply(400, [
+        'ok' => false,
+        'message' => 'Your question is too long.'
+    ]);
+}
+
+
+
+/*
+|--------------------------------------------------------------------------
+| CSRF VALIDATION
+|--------------------------------------------------------------------------
+*/
+
+if (session_status() !== PHP_SESSION_ACTIVE) {
+    session_start();
+}
+
+$sessionToken = $_SESSION['assistant_csrf'] ?? '';
+$postedToken = $_POST['csrf_token'] ?? '';
+
+if (
+    !is_string($sessionToken) ||
+    !is_string($postedToken) ||
+    $sessionToken === '' ||
+    $postedToken === '' ||
+    !hash_equals($sessionToken, $postedToken)
+) {
+    assistantReply(403, [
+        'ok' => false,
+        'message' => 'Security validation failed. Refresh the page and try again.'
+    ]);
+}
+
+/*
+|--------------------------------------------------------------------------
+| READ QUESTION
+|--------------------------------------------------------------------------
+*/
+
+$question = trim((string)($_POST['question'] ?? ''));
+
+if ($question === '') {
+    assistantReply(400, [
+        'ok' => false,
+        'message' => 'Please enter a question.'
+    ]);
+}
+
+if (strlen($question) > 1000) {
+    assistantReply(400, [
+        'ok' => false,
+        'message' => 'Your question is too long.'
+    ]);
+}
+
+/*
+|--------------------------------------------------------------------------
+| JSON RESPONSE
+|--------------------------------------------------------------------------
+*/
 
 function assistantReply(int $status, array $payload): never
 {
     http_response_code($status);
+
     echo json_encode(
         $payload,
-        JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE
+        JSON_UNESCAPED_UNICODE |
+        JSON_UNESCAPED_SLASHES |
+        JSON_INVALID_UTF8_SUBSTITUTE
     );
+
     exit;
 }
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    assistantReply(405, ['ok' => false, 'message' => 'Method not allowed.']);
-}
+/*
+|--------------------------------------------------------------------------
+| TEXT HELPERS
+|--------------------------------------------------------------------------
+*/
 
-$role = currentUserRole();
-
-if (!in_array($role, ['admin', 'manager', 'staff'], true)) {
-    assistantReply(403, ['ok' => false, 'message' => 'You do not have permission to use the assistant.']);
-}
-
-$input = json_decode(file_get_contents('php://input') ?: '', true);
-
-if (!is_array($input)) {
-    assistantReply(400, ['ok' => false, 'message' => 'Invalid request.']);
-}
-
-$sentToken = (string)($input['csrf'] ?? '');
-$sessionToken = (string)($_SESSION['assistant_csrf'] ?? '');
-
-if (
-    $sessionToken === '' ||
-    $sentToken === '' ||
-    !hash_equals($sessionToken, $sentToken)
-) {
-    assistantReply(403, [
-        'ok' => false,
-        'message' => 'Security check failed. Refresh the page and try again.'
-    ]);
-}
-
-$question = trim((string)($input['question'] ?? ''));
-
-$questionLength = function_exists('mb_strlen')
-    ? mb_strlen($question, 'UTF-8')
-    : strlen($question);
-
-if ($question === '' || $questionLength > 500) {
-    assistantReply(422, [
-        'ok' => false,
-        'message' => 'Please enter a question of 1–500 characters.'
-    ]);
-}
-
-/* ---------------------------------------------------------
-   Helpers
---------------------------------------------------------- */
-
-function assistantContains(string $text, string $search): bool
+function assistantLower(string $text): string
 {
-    return strpos($text, $search) !== false;
+    if (function_exists('mb_strtolower')) {
+        return mb_strtolower($text, 'UTF-8');
+    }
+
+    return strtolower($text);
 }
 
-function assistantHas(string $question, array $terms): bool
+function assistantHas(string $text, array $terms): bool
 {
+    $text = assistantLower($text);
+
     foreach ($terms as $term) {
-        if (stripos($question, $term) !== false) {
+        $term = assistantLower((string)$term);
+
+        if ($term !== '' && strpos($text, $term) !== false) {
             return true;
         }
     }
@@ -81,256 +149,104 @@ function assistantHas(string $question, array $terms): bool
     return false;
 }
 
-function assistantLower(string $text): string
+function assistantMoney(mixed $amount): string
 {
-    return function_exists('mb_strtolower')
-        ? mb_strtolower($text, 'UTF-8')
-        : strtolower($text);
-}
-
-function assistantMoney($value): string
-{
-    return 'LKR ' . number_format((float)$value, 2);
+    return number_format((float)$amount, 2, '.', ',');
 }
 
 /*
- * Detect language from the actual question.
- * Do not classify "give me..." as Singlish.
- */
-function assistantDetectLanguage(string $question, string $requested = 'auto'): string
+|--------------------------------------------------------------------------
+| LANGUAGE DETECTION
+|--------------------------------------------------------------------------
+*/
+
+function assistantDetectLanguage(string $question): string
 {
     if (preg_match('/[\x{0D80}-\x{0DFF}]/u', $question)) {
         return 'si';
     }
 
-    $q = strtolower($question);
-
-    $singlishWords = [
-        'mata', 'mage', 'oyata', 'api',
-        'kiyada', 'keeyak', 'thiyenawada',
-        'thiyenawa', 'thiyenawada', 'monawada',
-        'mokakda', 'nathi', 'kiyak', 'kohomada',
-        'ganan', 'balanna', 'penwanna',
-        'denna', 'apita', 'kenek', 'gewala',
-        'gewanna', 'iwarai', 'issarahata',
-        'sathiye', 'hambuna', 'naha', 'ne'
-    ];
-
-    foreach ($singlishWords as $word) {
-        if (preg_match('/\b' . preg_quote($word, '/') . '\b/i', $q)) {
-            return 'singlish';
-        }
+    if (
+        preg_match(
+            '/\b(mata|mage|oya|kohomada|kiyada|thiyenawada|nathi|karanna|denna)\b/i',
+            $question
+        )
+    ) {
+        return 'singlish';
     }
 
     return 'en';
 }
 
+/*
+|--------------------------------------------------------------------------
+| QUESTION NORMALISATION
+|--------------------------------------------------------------------------
+*/
+
 function assistantNormalizeQuestion(string $question): string
 {
-    $q = assistantLower($question);
+    $question = assistantLower(trim($question));
 
     $replacements = [
-        '/\bbooks\b/u' => 'bookings',
-        '/\bbooking count\b/u' => 'total bookings',
-        '/\bbookings count\b/u' => 'total bookings',
-        '/\bhow many booking\b/u' => 'how many bookings',
-        '/\bbookings number\b/u' => 'total bookings',
-        '/\breservation count\b/u' => 'total reservations',
-        '/\bdrivers missing\b/u' => 'unassigned drivers',
-        '/\bthis week\b/u' => 'week bookings',
-        '/\bcurrent week\b/u' => 'week bookings',
-        '/\bweekly bookings\b/u' => 'week bookings'
+        'books' => 'bookings',
+        'book' => 'booking',
+        'agreements' => 'agreement',
+        'contracts' => 'contract',
+        'drivers' => 'driver',
+        'tours' => 'tour',
+        'clients' => 'client',
+        'customers' => 'customer',
+        'tomorrows' => 'tomorrow',
+        'todays' => 'today',
     ];
 
-    foreach ($replacements as $pattern => $replacement) {
-        $q = preg_replace($pattern, $replacement, $q) ?? $q;
+    foreach ($replacements as $from => $to) {
+        $question = preg_replace(
+            '/\b' . preg_quote($from, '/') . '\b/i',
+            $to,
+            $question
+        ) ?? $question;
     }
 
-    return trim($q);
+    return $question;
 }
 
 function assistantPrepareQuestion(string $question): string
 {
-    $q = assistantNormalizeQuestion($question);
-
-    $sinhala = [
-        'වෙන්කිරීම්' => ' bookings ',
-        'වෙන්කිරීම' => ' booking ',
-        'සංචාර' => ' tours ',
-        'චාරිකා' => ' tours ',
-        'තත්ත්වය' => ' status ',
-        'තත්ත්වයන්' => ' status ',
-        'රියදුරු' => ' driver ',
-        'රියදුරෙක්' => ' driver ',
-        'රියදුරෙකු' => ' driver ',
-        'නැති' => ' without ',
-        'නොමැති' => ' without ',
-        'ඉදිරි' => ' upcoming ',
-        'ඉන්වොයිස්' => ' invoices ',
-        'බිල්පත්' => ' invoices ',
-        'නොගෙවූ' => ' unpaid ',
-        'ගෙවීමට ඇති' => ' unpaid ',
-        'කල් ඉකුත්' => ' overdue ',
-        'ගුවන් තොටුපළ' => ' airport ',
-        'මාරු කිරීම්' => ' transfers ',
-        'මාරු කිරීම' => ' transfer ',
-        'කීයක්' => ' how many ',
-        'කීයද' => ' how many ',
-        'මොනවාද' => ' list ',
-        'මොනවද' => ' list ',
-        'පෙන්වන්න' => ' show ',
-        'බලන්න' => ' show ',
-        'මේ සතියේ' => ' this week ',
-        'මෙම සතියේ' => ' this week ',
-        'සතියේ' => ' week ',
-        'ඇණවුම් අංකය' => ' order number ',
-        'ඇණවුම' => ' order '
-    ];
-
-    $q = str_replace(array_keys($sinhala), array_values($sinhala), $q);
-
-    $singlish = [
-        'me week eke' => ' this week ',
-        'meka week eke' => ' this week ',
-        'me sathiye' => ' this week ',
-        'meka sathiye' => ' this week ',
-        'sathiye' => ' week ',
-        'week eke' => ' week ',
-        'bookings wala' => ' bookings ',
-        'booking wala' => ' bookings ',
-        'tours wala' => ' tours ',
-        'driver kenek nathi' => ' without driver ',
-        'driver kenek naha' => ' without driver ',
-        'driver kenek ne' => ' without driver ',
-        'gewala nathi' => ' unpaid ',
-        'gewanna thiyena' => ' unpaid ',
-        'kal iwarai' => ' overdue ',
-        'issarahata' => ' upcoming ',
-        'ilanga' => ' upcoming ',
-        'keeyak' => ' how many ',
-        'kiyak' => ' how many ',
-        'thiyenawada' => ' available ',
-        'thiyenawa da' => ' available ',
-        'monawada' => ' list ',
-        'mokakda' => ' what ',
-        'pennanna' => ' show ',
-        'balanna' => ' show ',
-        'order number eka' => ' order number ',
-        'order no eka' => ' order number ',
-        'order eke wisthara' => ' order details '
-    ];
-
-    foreach ($singlish as $from => $to) {
-        $q = str_ireplace($from, $to, $q);
-    }
-
-    return trim(preg_replace('/\s+/u', ' ', $q) ?? $q);
+    return assistantNormalizeQuestion($question);
 }
 
-function assistantText(string $key, string $lang, array $vars = []): string
-{
-    $messages = [
-        'total' => [
-            'en' => 'There are {n} bookings in the database.',
-            'si' => 'දත්ත ගබඩාවේ මුළු bookings ගණන {n}යි.',
-            'singlish' => 'Database eke total bookings ganana {n}i.'
-        ],
-        'status' => [
-            'en' => 'Here is the booking count grouped by status.',
-            'si' => 'Booking තත්ත්වය අනුව bookings ගණන මෙන්න.',
-            'singlish' => 'Booking status anuwa bookings ganana mehema.'
-        ],
-        'overdue' => [
-            'en' => 'There are {n} overdue unpaid invoices with a combined total of {amount}.',
-            'si' => 'කල් ඉකුත් වූ නොගෙවූ invoices {n}ක් ඇත. මුළු වටිනාකම {amount}යි.',
-            'singlish' => 'Overdue unpaid invoices {n}k thiyenawa. Total amount eka {amount}.'
-        ],
-        'unpaid' => [
-            'en' => 'There are {n} unpaid invoices with a combined total of {amount}.',
-            'si' => 'නොගෙවූ invoices {n}ක් ඇත. මුළු වටිනාකම {amount}යි.',
-            'singlish' => 'Unpaid invoices {n}k thiyenawa. Total amount eka {amount}.'
-        ],
-        'unassigned' => [
-            'en' => '{n} upcoming or undated bookings currently have no driver assigned.',
-            'si' => 'ඉදිරි හෝ දිනයක් සඳහන් නොකළ bookings {n}කට තවම driver කෙනෙකු යොදවා නැත.',
-            'singlish' => 'Upcoming hari date ekak nathi bookings {n}kata thawama driver kenek assign karala naha.'
-        ],
-        'unassigned_list' => [
-            'en' => 'Here are the upcoming or undated bookings without an assigned driver.',
-            'si' => 'රියදුරෙකු පවරා නොමැති ඉදිරි හෝ දිනයක් සඳහන් නොකළ bookings මෙන්න.',
-            'singlish' => 'Driver kenek assign nokarapu upcoming bookings list eka mehema.'
-        ],
-        'upcoming' => [
-            'en' => '{n} upcoming bookings found (showing up to 10).',
-            'si' => 'ඉදිරි bookings {n}ක් හමු වුණා. උපරිම 10ක් පෙන්වයි.',
-            'singlish' => 'Upcoming bookings {n}k hambuna. 10k dakwa pennanawa.'
-        ],
-        'transfers' => [
-            'en' => '{n} transfers found for {date}.',
-            'si' => '{date} දිනට transfers {n}ක් හමු වුණා.',
-            'singlish' => '{date} dinata transfers {n}k hambuna.'
-        ],
-        'bookings_date' => [
-            'en' => '{n} bookings found for {date}.',
-            'si' => '{date} දිනට bookings {n}ක් හමු වුණා.',
-            'singlish' => '{date} dinata bookings {n}k hambuna.'
-        ],
-        'week' => [
-            'en' => '{n} bookings overlap this week ({start} to {end}, Monday to Sunday).',
-            'si' => 'මෙම සතියේ ({start} සිට {end} දක්වා, සඳුදා සිට ඉරිදා දක්වා) bookings {n}ක් හමු වුණා.',
-            'singlish' => 'Me week eke ({start} idan {end} dakwa, Monday to Sunday) bookings {n}k hambuna.'
-        ],
-        'agreement_found' => [
-            'en' => 'The agreement for order number {order} is ready.',
-            'si' => 'Order number {order} සඳහා ගිවිසුම සූදානම්.',
-            'singlish' => 'Order number {order} eke agreement eka labaganna puluwan.'
-        ],
-        'agreement_missing' => [
-            'en' => 'I found the booking, but it does not have a valid agreement link saved.',
-            'si' => 'Booking එක හමු වුණා. නමුත් එයට වලංගු agreement link එකක් සුරැකී නැහැ.',
-            'singlish' => 'Booking eka hambuna, namuth valid agreement link ekak save karala naha.'
-        ],
-        'order_missing' => [
-            'en' => 'I could not find a booking with order number {order}. Please check the number and try again.',
-            'si' => 'Order number {order} සඳහා booking එකක් හමු වුණේ නැහැ. අංකය පරීක්ෂා කර නැවත උත්සාහ කරන්න.',
-            'singlish' => 'Order number {order} ta booking ekak hambune naha. Number eka check karala ayeth try karanna.'
-        ],
-        'unknown' => [
-            'en' => "I don't recognise that question yet. Try asking about this week's bookings, an order number, total bookings, booking statuses, upcoming tours, unassigned drivers, unpaid invoices, overdue invoices, or transfers for a date.",
-            'si' => 'මට ඒ ප්‍රශ්නය තවම හඳුනාගත නොහැක. මේ සතියේ bookings, order number එකක්, total bookings, booking status, upcoming tours, driver කෙනෙකු නැති bookings, unpaid invoices හෝ දිනයකට transfers ගැන අසන්න.',
-            'singlish' => 'Mata me prashnaya thama therum ganna ba. Me week eke bookings, order number ekak, total bookings, booking status, upcoming tours, driver kenek nathi bookings, unpaid invoices hari date ekakata transfers gana ahanna.'
-        ]
-    ];
-
-    $text = $messages[$key][$lang] ?? $messages[$key]['en'];
-
-    foreach ($vars as $name => $value) {
-        $text = str_replace('{' . $name . '}', (string)$value, $text);
-    }
-
-    return $text;
-}
+/*
+|--------------------------------------------------------------------------
+| DATE HELPERS
+|--------------------------------------------------------------------------
+*/
 
 function assistantDateFromQuestion(string $question): ?string
 {
-    if (preg_match('/\b(20\d{2}-\d{2}-\d{2})\b/u', $question, $m)) {
-        $d = DateTime::createFromFormat('!Y-m-d', $m[1]);
+    $question = assistantLower($question);
 
-        return $d && $d->format('Y-m-d') === $m[1] ? $m[1] : null;
+    if (preg_match('/\b(20\d{2}-\d{2}-\d{2})\b/', $question, $match)) {
+        $date = DateTimeImmutable::createFromFormat('!Y-m-d', $match[1]);
+
+        if ($date && $date->format('Y-m-d') === $match[1]) {
+            return $match[1];
+        }
     }
 
-    $q = assistantLower($question);
+    $today = new DateTimeImmutable('today');
 
-    if (preg_match('/\btoday\b/u', $q) || assistantContains($q, 'අද') || preg_match('/\bada\b/u', $q)) {
-        return date('Y-m-d');
+    if (assistantHas($question, ['tomorrow', 'heta', 'hēta'])) {
+        return $today->modify('+1 day')->format('Y-m-d');
     }
 
-    if (preg_match('/\btomorrow\b/u', $q) || assistantContains($q, 'හෙට') || preg_match('/\bheta\b/u', $q)) {
-        return date('Y-m-d', strtotime('+1 day'));
+    if (assistantHas($question, ['yesterday', 'iye'])) {
+        return $today->modify('-1 day')->format('Y-m-d');
     }
 
-    if (preg_match('/\byesterday\b/u', $q) || assistantContains($q, 'ඊයේ') || preg_match('/\biye\b/u', $q)) {
-        return date('Y-m-d', strtotime('-1 day'));
+    if (assistantHas($question, ['today', 'ada'])) {
+        return $today->format('Y-m-d');
     }
 
     return null;
@@ -338,52 +254,26 @@ function assistantDateFromQuestion(string $question): ?string
 
 function assistantDateRangeFromQuestion(string $question): ?array
 {
-    $datePattern = '(20\d{2}-\d{2}-\d{2})';
+    $question = assistantLower($question);
 
-    $patterns = [
-        '/\bfrom\s+' . $datePattern . '\s+to\s+' . $datePattern . '\b/i',
-        '/\bbetween\s+' . $datePattern . '\s+and\s+' . $datePattern . '\b/i',
-        '/\b' . $datePattern . '\s+to\s+' . $datePattern . '\b/i'
-    ];
+    if (
+        preg_match(
+            '/(20\d{2}-\d{2}-\d{2}).*?\b(?:to|until|and)\b.*?(20\d{2}-\d{2}-\d{2})/',
+            $question,
+            $match
+        )
+    ) {
+        $start = DateTimeImmutable::createFromFormat('!Y-m-d', $match[1]);
+        $end = DateTimeImmutable::createFromFormat('!Y-m-d', $match[2]);
 
-    foreach ($patterns as $pattern) {
-        if (preg_match($pattern, $question, $m)) {
-            $start = DateTime::createFromFormat('!Y-m-d', $m[1]);
-            $end = DateTime::createFromFormat('!Y-m-d', $m[2]);
-
-            if (
-                !$start || !$end ||
-                $start->format('Y-m-d') !== $m[1] ||
-                $end->format('Y-m-d') !== $m[2] ||
-                $start > $end
-            ) {
-                return null;
-            }
-
-            return [$m[1], $m[2]];
-        }
-    }
-
-    return null;
-}
-
-function assistantExtractOrderNumber(string $question): ?string
-{
-    if (preg_match('/BKG[\s_-]*\d{8,}/i', $question, $m)) {
-        $number = strtoupper($m[0]);
-        return preg_replace('/[\s_]+/', '-', $number);
-    }
-
-    $patterns = [
-        '/\border\s*(?:number|no\.?)\s*[:#-]?\s*([A-Z0-9][A-Z0-9\/_-]*)/i',
-        '/\border\s*[:#-]\s*([A-Z0-9][A-Z0-9\/_-]*)/i',
-        '/\border\s+([A-Z0-9][A-Z0-9\/_-]*)/i',
-        '/\bbooking\s+(?:number|no\.?)\s*[:#-]?\s*([A-Z0-9][A-Z0-9\/_-]*)/i'
-    ];
-
-    foreach ($patterns as $pattern) {
-        if (preg_match($pattern, $question, $m)) {
-            return strtoupper(trim($m[1]));
+        if (
+            $start &&
+            $end &&
+            $start->format('Y-m-d') === $match[1] &&
+            $end->format('Y-m-d') === $match[2] &&
+            $start <= $end
+        ) {
+            return [$match[1], $match[2]];
         }
     }
 
@@ -391,92 +281,249 @@ function assistantExtractOrderNumber(string $question): ?string
 }
 
 /*
- * agreement_link contains HTML.
- * Extract only the href belonging to the agreement-pdf anchor.
- */
-function assistantExtractAgreementUrl(string $html): ?string
+|--------------------------------------------------------------------------
+| ORDER NUMBER EXTRACTION
+|--------------------------------------------------------------------------
+*/
+
+function assistantExtractOrderNumber(string $question): ?string
 {
-    if (trim($html) === '') {
-        return null;
-    }
-
-    $href = null;
-
-    if (class_exists('DOMDocument')) {
-        $previous = libxml_use_internal_errors(true);
-
-        $dom = new DOMDocument();
-
-        $dom->loadHTML(
-            '<?xml encoding="UTF-8"><div>' . $html . '</div>',
-            LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING
-        );
-
-        $xpath = new DOMXPath($dom);
-
-        $nodes = $xpath->query('//*[@id="agreement-pdf"]');
-
-        if ($nodes && $nodes->length > 0) {
-            $href = $nodes->item(0)->getAttribute('href');
-        }
-
-        libxml_clear_errors();
-        libxml_use_internal_errors($previous);
-    }
-
-    // Fallback if DOM extension is unavailable or the anchor was not found.
-    if (!$href && preg_match(
-        '/<a\b[^>]*id\s*=\s*["\']agreement-pdf["\'][^>]*>/i',
-        $html,
-        $anchor
-    )) {
-        if (preg_match('/\bhref\s*=\s*(["\'])(.*?)\1/i', $anchor[0], $match)) {
-            $href = html_entity_decode($match[2], ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        }
-    }
-
-    if (!$href) {
-        return null;
-    }
-
-    $href = trim(html_entity_decode($href, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
-
-    $scheme = strtolower((string)parse_url($href, PHP_URL_SCHEME));
-    $host = strtolower((string)parse_url($href, PHP_URL_HOST));
-
     if (
-        $scheme !== 'https' ||
-        !in_array($host, ['docs.google.com', 'drive.google.com'], true) ||
-        filter_var($href, FILTER_VALIDATE_URL) === false
+        preg_match(
+            '/#?\s*(BKG[\s_-]*\d{8,})/i',
+            $question,
+            $match
+        )
     ) {
-        return null;
+        return strtoupper(
+            preg_replace('/\s+/', '', $match[1]) ?? $match[1]
+        );
     }
 
-    return $href;
+    return null;
 }
 
-function assistantBookingIsInWeek(array $booking, string $monday, string $sunday): bool
+/*
+|--------------------------------------------------------------------------
+| AGREEMENT URL VALIDATION AND PDF CONVERSION
+|--------------------------------------------------------------------------
+*/
+
+function assistantExtractAgreementUrl(string $value): ?string
 {
-    $start = (string)($booking['tour_start_date'] ?? '');
-    $end = (string)($booking['tour_end_date'] ?? '');
+    $value = trim($value);
+
+    if ($value === '') {
+        return null;
+    }
+
+    // Extract href from stored HTML.
+    if (preg_match(
+        "/href\s*=\s*([\"'])(.*?)\\1/i",
+        $value,
+        $matches
+    )) {
+        $value = html_entity_decode(
+            $matches[2],
+            ENT_QUOTES | ENT_HTML5,
+            'UTF-8'
+        );
+    }
+
+    $value = trim($value);
+
+    if (!filter_var($value, FILTER_VALIDATE_URL)) {
+        return null;
+    }
+
+    $parts = parse_url($value);
+
+    if (!$parts) {
+        return null;
+    }
+
+    $scheme = strtolower($parts['scheme'] ?? '');
+    $host = strtolower($parts['host'] ?? '');
+
+    if ($scheme !== 'https') {
+        return null;
+    }
+
+    if ($host !== 'docs.google.com') {
+        return null;
+    }
+
+    $path = $parts['path'] ?? '';
+
+    // Extract the Google Docs document ID.
+    if (!preg_match(
+        '#^/document/d/([a-zA-Z0-9_-]+)(?:/|$)#',
+        $path,
+        $idMatch
+    )) {
+        return null;
+    }
+
+    $documentId = $idMatch[1];
+
+    // Always return the PDF export URL.
+    return 'https://docs.google.com/document/d/'
+        . rawurlencode($documentId)
+        . '/export?format=pdf';
+}
+
+/*
+|--------------------------------------------------------------------------
+| DATABASE CONNECTION
+|--------------------------------------------------------------------------
+*/
+
+require_once __DIR__ . '/db.php';
+
+if (!isset($pdo) || !$pdo instanceof PDO) {
+    assistantReply(500, [
+        'ok' => false,
+        'message' => 'Database connection is unavailable.'
+    ]);
+}
+
+/*
+|--------------------------------------------------------------------------
+| PREPARED QUESTION CONTEXT
+|--------------------------------------------------------------------------
+*/
+
+$lang = assistantDetectLanguage($question);
+$q = assistantPrepareQuestion($question);
+$date = assistantDateFromQuestion($question);
+
+$hasBooking = assistantHas($q, [
+    'booking',
+    'tour',
+    'order',
+    'guest',
+    'client',
+    'driver',
+    'transfer'
+]);
+
+$hasTransfer = assistantHas($q, [
+    'transfer',
+    'airport pickup',
+    'airport drop'
+]);
+
+$hasInvoice = assistantHas($q, [
+    'invoice',
+    'unpaid',
+    'outstanding',
+    'overdue'
+]);
+
+/*
+|--------------------------------------------------------------------------
+| RESPONSE TEXT
+|--------------------------------------------------------------------------
+*/
+
+function assistantText(
+    string $key,
+    string $lang = 'en',
+    array $data = []
+): string {
+    $translations = [
+        'en' => [
+            'order_missing' => 'I could not find booking {order}. Please check the order number.',
+            'agreement_missing' => 'This booking does not have a valid Google Drive or Google Docs agreement link.',
+            'agreement_found' => 'Agreement found for booking {order}.',
+            'driver_missing' => 'No driver has been assigned to this booking.',
+            'client_missing' => 'Client information is unavailable.',
+            'tour_missing' => 'Tour information is unavailable.',
+            'status' => 'Here is the booking count grouped by status.',
+            'week' => '{n} bookings found from {start} to {end}.',
+            'unknown' => 'I could not recognise that question. Try asking about bookings, drivers, clients, agreements, weekly tours, transfers or invoices.'
+        ],
+        'si' => [
+            'order_missing' => 'Booking {order} eka hambune naha. Order number eka check karanna.',
+            'agreement_missing' => 'Me booking ekata valid agreement link ekak naha.',
+            'agreement_found' => 'Booking {order} sandaha agreement eka hambuna.',
+            'driver_missing' => 'Me booking ekata driver kenek assign karala naha.',
+            'client_missing' => 'Client details labaganna baha.',
+            'tour_missing' => 'Tour details labaganna baha.',
+            'status' => 'Booking status anuwa summary eka meka.',
+            'week' => '{start} sita {end} dakwa bookings {n} k hambuna.',
+            'unknown' => 'Obage prashnaya therum ganna baha. Bookings, drivers, clients, agreements, weekly tours, transfers ho invoices gana ahanna.'
+        ],
+        'singlish' => [
+            'order_missing' => 'Booking {order} eka hambune naha. Order number eka check karala ayeth try karanna.',
+            'agreement_missing' => 'Me booking ekata agreement link ekak naha.',
+            'agreement_found' => 'Booking {order} eke agreement eka hambuna.',
+            'driver_missing' => 'Me booking ekata driver kenek assign karala naha.',
+            'client_missing' => 'Client details hoyaganna baha.',
+            'tour_missing' => 'Tour details hoyaganna baha.',
+            'status' => 'Booking status anuwa summary eka meka.',
+            'week' => 'Me sathiye {start} sita {end} dakwa bookings {n} k thiyenawa.',
+            'unknown' => 'Mata me prashnaya therum ganna baha. Booking, driver, client, agreement, weekly tours, transfers hari invoices gana ahanna.'
+        ]
+    ];
+
+    $language = isset($translations[$lang])
+        ? $lang
+        : 'en';
+
+    $message = $translations[$language][$key]
+        ?? $translations['en'][$key]
+        ?? 'Request completed.';
+
+    foreach ($data as $name => $value) {
+        $message = str_replace(
+            '{' . $name . '}',
+            (string)$value,
+            $message
+        );
+    }
+
+    return $message;
+}
+
+/*
+|--------------------------------------------------------------------------
+| CHECK WHETHER A BOOKING OVERLAPS A DATE RANGE
+|--------------------------------------------------------------------------
+*/
+
+function assistantBookingIsInWeek(
+    array $booking,
+    string $rangeStart,
+    string $rangeEnd
+): bool {
+    $start = trim((string)($booking['tour_start_date'] ?? ''));
+    $end = trim((string)($booking['tour_end_date'] ?? ''));
+    $pickup = trim((string)($booking['pickup_date'] ?? ''));
 
     if ($start !== '' && $start !== '0000-00-00') {
         if ($end === '' || $end === '0000-00-00') {
             $end = $start;
         }
 
-        if ($start <= $sunday && $end >= $monday) {
+        if ($start <= $rangeEnd && $end >= $rangeStart) {
             return true;
         }
     }
 
-    $pickup = (string)($booking['pickup_date'] ?? '');
-
-    if ($pickup >= $monday && $pickup <= $sunday) {
+    if (
+        $pickup !== '' &&
+        $pickup !== '0000-00-00' &&
+        $pickup >= $rangeStart &&
+        $pickup <= $rangeEnd
+    ) {
         return true;
     }
 
-    $transfers = json_decode((string)($booking['transfers'] ?? ''), true);
+    $transfers = json_decode(
+        (string)($booking['transfers'] ?? ''),
+        true
+    );
 
     if (is_array($transfers)) {
         foreach ($transfers as $transfer) {
@@ -486,7 +533,10 @@ function assistantBookingIsInWeek(array $booking, string $monday, string $sunday
 
             $transferDate = (string)($transfer['date'] ?? '');
 
-            if ($transferDate >= $monday && $transferDate <= $sunday) {
+            if (
+                $transferDate >= $rangeStart &&
+                $transferDate <= $rangeEnd
+            ) {
                 return true;
             }
         }
@@ -495,138 +545,108 @@ function assistantBookingIsInWeek(array $booking, string $monday, string $sunday
     return false;
 }
 
-function assistantNoDriverWhere(): string
-{
-    return "
-        (driver_name IS NULL OR TRIM(driver_name) = '')
-        AND (
-            tour_start_date >= CURDATE()
-            OR pickup_date >= CURDATE()
-            OR (
-                (tour_start_date IS NULL OR tour_start_date = '0000-00-00')
-                AND (pickup_date IS NULL OR pickup_date = '0000-00-00')
-            )
-        )
-        AND (status IS NULL OR status <> 'Canceled')
-    ";
-}
-
-function assistantNoDriverRows(PDO $pdo): array
-{
-    $stmt = $pdo->query("
-        SELECT
-            order_number,
-            guest_name,
-            tour_title,
-            tour_start_date,
-            tour_end_date,
-            pickup_date,
-            status
-        FROM bookings
-        WHERE " . assistantNoDriverWhere() . "
-        ORDER BY
-            COALESCE(NULLIF(tour_start_date, '0000-00-00'), pickup_date) ASC,
-            id ASC
-        LIMIT 100
-    ");
-
-    $rows = [];
-
-    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
-        $rows[] = [
-            (string)($r['order_number'] ?? '—'),
-            (string)($r['guest_name'] ?? '—'),
-            (string)($r['tour_title'] ?? '—'),
-            (string)($r['tour_start_date'] ?? '—'),
-            (string)($r['tour_end_date'] ?? '—'),
-            (string)($r['pickup_date'] ?? '—'),
-            'Unassigned',
-            (string)($r['status'] ?? 'Not set')
-        ];
-    }
-
-    return $rows;
-}
-
-/* ---------------------------------------------------------
-   Database and language
---------------------------------------------------------- */
-
-require_once __DIR__ . '/db.php';
-
-$lang = assistantDetectLanguage(
-    $question,
-    (string)($input['language'] ?? 'auto')
-);
-
-$q = assistantPrepareQuestion($question);
-$date = assistantDateFromQuestion($question);
+/*
+|--------------------------------------------------------------------------
+| MAIN REQUEST HANDLER
+|--------------------------------------------------------------------------
+*/
 
 try {
-    $hasBooking = assistantHas($q, [
-        'booking', 'reservation', 'tour', 'trip', 'schedule'
-    ]);
-
-    $hasTransfer = assistantHas($q, ['transfer', 'airport']);
-    $hasInvoice = assistantHas($q, ['invoice']);
 
     /*
-     * Follow-up context:
-     * Remember the last report type in this logged-in session.
-     */
-    $previousContext = $_SESSION['assistant_context'] ?? [];
-    $isListFollowUp = assistantHas($q, [
-        'give me the list',
-        'show me the list',
-        'show the list',
-        'list them',
-        'show them',
-        'give list',
-        'list please',
-        'details please'
-    ]);
-
-    if ($isListFollowUp && ($previousContext['intent'] ?? '') === 'unassigned') {
-        $lang = assistantDetectLanguage($question, 'auto');
-
-        if ($lang === 'en' && in_array(($previousContext['language'] ?? ''), ['si', 'singlish'], true)) {
-            // Keep the previous language only if this is a genuinely ambiguous follow-up.
-            $lang = $previousContext['language'];
-        }
-
-        $rows = assistantNoDriverRows($pdo);
-
-        assistantReply(200, [
-            'ok' => true,
-            'language' => $lang,
-            'answer' => assistantText('unassigned_list', $lang),
-            'table' => [
-                'title' => 'Upcoming bookings without a driver',
-                'columns' => [
-                    'Order #', 'Guest', 'Tour', 'Tour start',
-                    'Tour end', 'Pickup', 'Driver', 'Status'
-                ],
-                'rows' => $rows
-            ]
-        ]);
-    }
-
-    /* -----------------------------------------------------
-       1. Agreement lookup by order number
-    ----------------------------------------------------- */
+    |--------------------------------------------------------------------------
+    | 1. BOOKING LOOKUP BY ORDER NUMBER
+    |--------------------------------------------------------------------------
+    */
 
     $orderNumber = assistantExtractOrderNumber($question);
 
-    $asksForAgreement = assistantHas($q, ['agreement', 'contract']);
+    $previousContext = $_SESSION['assistant_context'] ?? [];
 
-    $asksForOrder = assistantHas($q, [
-        'order', 'order number', 'order details', 'booking details'
+    $isAgreementFollowUp = assistantHas($q, [
+        'agreement',
+        'contract',
+        'agreement please',
+        'show agreement',
+        'open agreement'
     ]);
 
-    if ($orderNumber !== null && ($asksForOrder || $hasBooking || $asksForAgreement)) {
-        // Fetch only the two fields needed. Do not expose all booking data.
+    if (
+        $orderNumber === null &&
+        $isAgreementFollowUp &&
+        !empty($previousContext['order_number'])
+    ) {
+        $orderNumber = (string)$previousContext['order_number'];
+    }
+
+    $asksForAgreement = assistantHas($q, [
+        'agreement',
+        'contract'
+    ]);
+
+    $asksForDriver = assistantHas($q, [
+        'driver',
+        'chauffeur'
+    ]);
+
+    $asksForClient = assistantHas($q, [
+        'client details',
+        'customer details',
+        'guest details',
+        'client information',
+        'customer information',
+        'contact details',
+        'guest information'
+    ]);
+
+    $asksForTourSummary = assistantHas($q, [
+        'tour summary',
+        'summary of this tour',
+        'booking summary',
+        'tour details',
+        'booking details',
+        'summery'
+    ]);
+
+    $asksForOrder = assistantHas($q, [
+        'order',
+        'booking'
+    ]);
+
+    if (
+        $orderNumber !== null &&
+        (
+            $asksForOrder ||
+            $hasBooking ||
+            $asksForAgreement ||
+            $asksForDriver ||
+            $asksForClient ||
+            $asksForTourSummary
+        )
+    ) {
         $stmt = $pdo->prepare("
-            SELECT order_number, agreement_link
+            SELECT
+                id,
+                order_number,
+                guest_name,
+                paging_name,
+                guest_mobile,
+                guest_email,
+                adults,
+                children,
+                tour_title,
+                tour_days,
+                tour_start_date,
+                tour_end_date,
+                pickup_from,
+                pickup_date,
+                arrival_time,
+                vehicle_model,
+                itinerary,
+                driver_name,
+                driver_mobile,
+                status,
+                agreement_link
             FROM bookings
             WHERE REPLACE(
                 UPPER(TRIM(order_number)),
@@ -640,8 +660,17 @@ try {
             LIMIT 1
         ");
 
-        $stmt->execute([':order_number' => $orderNumber]);
+        $stmt->execute([
+            ':order_number' => $orderNumber
+        ]);
+
         $booking = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        $_SESSION['assistant_context'] = [
+            'intent' => 'booking_lookup',
+            'order_number' => (string)$booking['order_number'],
+            'language' => $lang
+        ];
 
         if (!$booking) {
             assistantReply(200, [
@@ -652,6 +681,12 @@ try {
                 ])
             ]);
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | AGREEMENT REQUEST
+        |--------------------------------------------------------------------------
+        */
 
         if ($asksForAgreement) {
             $agreementUrl = assistantExtractAgreementUrl(
@@ -673,22 +708,118 @@ try {
                     'order' => (string)$booking['order_number']
                 ]),
                 'agreement' => [
-                    'label' => 'Open / Download agreement',
+                    'label' => 'Download Agreement (PDF)',
                     'url' => $agreementUrl
                 ]
+            ]);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | DRIVER REQUEST
+        |--------------------------------------------------------------------------
+        */
+
+        if ($asksForDriver) {
+            $driver = trim((string)($booking['driver_name'] ?? ''));
+
+            if ($driver === '') {
+                assistantReply(200, [
+                    'ok' => true,
+                    'language' => $lang,
+                    'answer' => assistantText('driver_missing', $lang)
+                ]);
+            }
+
+            $driverData = [
+                'Driver' => $driver
+            ];
+
+            if (assistantHas($q, [
+                'driver mobile',
+                'driver phone',
+                'driver contact'
+            ])) {
+                $driverData['Driver mobile'] =
+                    (string)($booking['driver_mobile'] ?? 'Not available');
+            }
+
+            assistantReply(200, [
+                'ok' => true,
+                'language' => $lang,
+                'answer' => 'Driver details for ' . $booking['order_number'],
+                'details' => $driverData
+            ]);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | CLIENT DETAILS REQUEST
+        |--------------------------------------------------------------------------
+        */
+
+        if ($asksForClient) {
+            $clientData = [
+                'Guest name' => $booking['guest_name'] ?? '',
+                'Paging name' => $booking['paging_name'] ?? '',
+                'Mobile' => $booking['guest_mobile'] ?? '',
+                'Email' => $booking['guest_email'] ?? '',
+                'Adults' => $booking['adults'] ?? 0,
+                'Children' => $booking['children'] ?? 0,
+                'Pickup location' => $booking['pickup_from'] ?? '',
+                'Pickup date' => $booking['pickup_date'] ?? ''
+            ];
+
+            assistantReply(200, [
+                'ok' => true,
+                'language' => $lang,
+                'answer' => 'Client details for ' . $booking['order_number'],
+                'details' => $clientData
+            ]);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | TOUR SUMMARY REQUEST
+        |--------------------------------------------------------------------------
+        */
+
+        if ($asksForTourSummary) {
+            $tourData = [
+                'Order number' => $booking['order_number'],
+                'Guest' => $booking['guest_name'],
+                'Tour' => $booking['tour_title'],
+                'Tour days' => $booking['tour_days'],
+                'Start date' => $booking['tour_start_date'],
+                'End date' => $booking['tour_end_date'],
+                'Pickup location' => $booking['pickup_from'],
+                'Pickup date' => $booking['pickup_date'],
+                'Vehicle' => $booking['vehicle_model'],
+                'Driver' => $booking['driver_name'] ?: 'Unassigned',
+                'Status' => $booking['status'] ?: 'Not set',
+                'Itinerary' => $booking['itinerary']
+            ];
+
+            assistantReply(200, [
+                'ok' => true,
+                'language' => $lang,
+                'answer' => 'Tour summary for ' . $booking['order_number'],
+                'details' => $tourData
             ]);
         }
 
         assistantReply(200, [
             'ok' => true,
             'language' => $lang,
-            'answer' => 'Booking found. Please ask for a specific item, such as the agreement, if that is what you need.'
+            'answer' => 'Booking found. Ask for its driver, client details, tour summary or agreement.'
         ]);
     }
 
-    /* -----------------------------------------------------
-       2. Date-range bookings
-    ----------------------------------------------------- */
+    /*
+    |--------------------------------------------------------------------------
+    | 2. DATE-RANGE BOOKINGS
+    |--------------------------------------------------------------------------
+    */
 
     $dateRange = assistantDateRangeFromQuestion($question);
 
@@ -696,19 +827,31 @@ try {
         [$rangeStart, $rangeEnd] = $dateRange;
 
         $stmt = $pdo->prepare("
-            SELECT *
+            SELECT
+                order_number,
+                guest_name,
+                tour_title,
+                tour_start_date,
+                tour_end_date,
+                pickup_date,
+                transfers,
+                driver_name,
+                status
             FROM bookings
-            WHERE (status IS NULL OR status <> 'Canceled')
+            WHERE (status IS NULL OR status NOT IN ('Canceled', 'Cancelled'))
               AND (
                     (
                         tour_start_date IS NOT NULL
                         AND tour_start_date <= :range_end
-                        AND COALESCE(tour_end_date, tour_start_date) >= :range_start
+                        AND COALESCE(
+                            NULLIF(tour_end_date, '0000-00-00'),
+                            tour_start_date
+                        ) >= :range_start
                     )
                     OR pickup_date BETWEEN :pickup_start AND :pickup_end
                     OR (transfers IS NOT NULL AND transfers <> '')
               )
-            ORDER BY COALESCE(tour_start_date, pickup_date) ASC, id ASC
+            ORDER BY COALESCE(tour_start_date, pickup_date) ASC
         ");
 
         $stmt->execute([
@@ -732,56 +875,78 @@ try {
                 (string)($booking['tour_start_date'] ?? '—'),
                 (string)($booking['tour_end_date'] ?? '—'),
                 (string)($booking['pickup_date'] ?? '—'),
-                (string)($booking['driver_name'] ?? 'Unassigned'),
+                (string)($booking['driver_name'] ?: 'Unassigned'),
                 (string)($booking['status'] ?? 'Not set')
             ];
         }
 
-        $total = count($rangeRows);
-        $rangeRows = array_slice($rangeRows, 0, 50);
-
         assistantReply(200, [
             'ok' => true,
             'language' => $lang,
-            'answer' => "{$total} bookings found from {$rangeStart} to {$rangeEnd}.",
+            'answer' => count($rangeRows) . " bookings found from {$rangeStart} to {$rangeEnd}.",
             'table' => [
                 'title' => 'Bookings from ' . $rangeStart . ' to ' . $rangeEnd,
                 'columns' => [
-                    'Order #', 'Guest', 'Tour', 'Tour start',
-                    'Tour end', 'Pickup', 'Driver', 'Status'
+                    'Order #',
+                    'Guest',
+                    'Tour',
+                    'Tour start',
+                    'Tour end',
+                    'Pickup',
+                    'Driver',
+                    'Status'
                 ],
-                'rows' => $rangeRows
+                'rows' => array_slice($rangeRows, 0, 100)
             ]
         ]);
     }
 
-    /* -----------------------------------------------------
-       3. Current week bookings: Monday to Sunday
-    ----------------------------------------------------- */
+    /*
+    |--------------------------------------------------------------------------
+    | 3. CURRENT WEEK BOOKINGS — MONDAY TO SUNDAY
+    |--------------------------------------------------------------------------
+    */
 
     $asksForWeek = assistantHas($q, [
-        'week', 'weekly', 'this week', 'current week', 'සතිය'
+        'week',
+        'weekly',
+        'this week',
+        'current week',
+        'සතිය'
     ]);
 
     if ($asksForWeek && $hasBooking) {
         $today = new DateTimeImmutable('today');
+
         $monday = $today->modify('monday this week')->format('Y-m-d');
         $sunday = $today->modify('sunday this week')->format('Y-m-d');
 
         $stmt = $pdo->prepare("
-            SELECT *
+            SELECT
+                order_number,
+                guest_name,
+                tour_title,
+                tour_start_date,
+                tour_end_date,
+                pickup_date,
+                transfers,
+                driver_name,
+                status
             FROM bookings
-            WHERE (status IS NULL OR status <> 'Canceled')
+            WHERE (status IS NULL OR status NOT IN ('Canceled', 'Cancelled'))
               AND (
                     (
                         tour_start_date IS NOT NULL
                         AND tour_start_date <= :sunday
-                        AND COALESCE(tour_end_date, tour_start_date) >= :monday
+                        AND COALESCE(
+                            NULLIF(tour_end_date, '0000-00-00'),
+                            tour_start_date
+                        ) >= :monday
                     )
                     OR pickup_date BETWEEN :pickup_start AND :pickup_end
                     OR (transfers IS NOT NULL AND transfers <> '')
               )
-            ORDER BY COALESCE(tour_start_date, pickup_date) ASC, id ASC
+            ORDER BY COALESCE(tour_start_date, pickup_date) ASC
         ");
 
         $stmt->execute([
@@ -794,18 +959,20 @@ try {
         $weekRows = [];
 
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $booking) {
-            if (assistantBookingIsInWeek($booking, $monday, $sunday)) {
-                $weekRows[] = [
-                    (string)($booking['order_number'] ?? '—'),
-                    (string)($booking['guest_name'] ?? '—'),
-                    (string)($booking['tour_title'] ?? '—'),
-                    (string)($booking['tour_start_date'] ?? '—'),
-                    (string)($booking['tour_end_date'] ?? '—'),
-                    (string)($booking['pickup_date'] ?? '—'),
-                    (string)($booking['driver_name'] ?? 'Unassigned'),
-                    (string)($booking['status'] ?? 'Not set')
-                ];
+            if (!assistantBookingIsInWeek($booking, $monday, $sunday)) {
+                continue;
             }
+
+            $weekRows[] = [
+                (string)($booking['order_number'] ?? '—'),
+                (string)($booking['guest_name'] ?? '—'),
+                (string)($booking['tour_title'] ?? '—'),
+                (string)($booking['tour_start_date'] ?? '—'),
+                (string)($booking['tour_end_date'] ?? '—'),
+                (string)($booking['pickup_date'] ?? '—'),
+                (string)($booking['driver_name'] ?: 'Unassigned'),
+                (string)($booking['status'] ?? 'Not set')
+            ];
         }
 
         $_SESSION['assistant_context'] = [
@@ -824,22 +991,103 @@ try {
             'table' => [
                 'title' => 'Bookings for this week',
                 'columns' => [
-                    'Order #', 'Guest', 'Tour', 'Tour start',
-                    'Tour end', 'Pickup', 'Driver', 'Status'
+                    'Order #',
+                    'Guest',
+                    'Tour',
+                    'Tour start',
+                    'Tour end',
+                    'Pickup',
+                    'Driver',
+                    'Status'
                 ],
-                'rows' => $weekRows
+                'rows' => array_slice($weekRows, 0, 100)
             ]
         ]);
     }
 
-    /* -----------------------------------------------------
-       4. Overdue invoices
-    ----------------------------------------------------- */
+        /*
+    |--------------------------------------------------------------------------
+    | HELPER: BOOKINGS WITHOUT AN ASSIGNED DRIVER
+    |--------------------------------------------------------------------------
+    */
 
-    if ($hasInvoice && assistantHas($q, ['overdue', 'late'])) {
+    function assistantNoDriverWhere(): string
+    {
+        return "
+            (
+                driver_name IS NULL
+                OR TRIM(driver_name) = ''
+            )
+            AND (
+                tour_start_date >= CURDATE()
+                OR pickup_date >= CURDATE()
+                OR (
+                    (tour_start_date IS NULL OR tour_start_date = '0000-00-00')
+                    AND
+                    (pickup_date IS NULL OR pickup_date = '0000-00-00')
+                )
+            )
+            AND (
+                status IS NULL
+                OR LOWER(TRIM(status)) NOT IN ('canceled', 'cancelled')
+            )
+        ";
+    }
+
+    function assistantNoDriverRows(PDO $pdo): array
+    {
         $stmt = $pdo->query("
-            SELECT COUNT(*) AS invoice_count,
-                   COALESCE(SUM(grand_total), 0) AS invoice_total
+            SELECT
+                order_number,
+                guest_name,
+                tour_title,
+                tour_start_date,
+                tour_end_date,
+                pickup_date,
+                status
+            FROM bookings
+            WHERE " . assistantNoDriverWhere() . "
+            ORDER BY
+                COALESCE(
+                    NULLIF(tour_start_date, '0000-00-00'),
+                    NULLIF(pickup_date, '0000-00-00')
+                ) ASC,
+                id ASC
+            LIMIT 100
+        ");
+
+        $rows = [];
+
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $rows[] = [
+                (string)($r['order_number'] ?? '—'),
+                (string)($r['guest_name'] ?? '—'),
+                (string)($r['tour_title'] ?? '—'),
+                (string)($r['tour_start_date'] ?? '—'),
+                (string)($r['tour_end_date'] ?? '—'),
+                (string)($r['pickup_date'] ?? '—'),
+                'Unassigned',
+                (string)($r['status'] ?? 'Not set')
+            ];
+        }
+
+        return $rows;
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | 4. OVERDUE INVOICES
+    |--------------------------------------------------------------------------
+    */
+
+    if (
+        $hasInvoice &&
+        assistantHas($q, ['overdue', 'late'])
+    ) {
+        $stmt = $pdo->query("
+            SELECT
+                COUNT(*) AS invoice_count,
+                COALESCE(SUM(grand_total), 0) AS invoice_total
             FROM invoices
             WHERE status = 'unpaid'
               AND due_date IS NOT NULL
@@ -851,21 +1099,26 @@ try {
         assistantReply(200, [
             'ok' => true,
             'language' => $lang,
-            'answer' => assistantText('overdue', $lang, [
-                'n' => (int)$row['invoice_count'],
-                'amount' => assistantMoney($row['invoice_total'])
-            ])
+            'answer' => (int)$row['invoice_count']
+                . ' overdue invoices found. Total outstanding: '
+                . assistantMoney($row['invoice_total'])
         ]);
     }
 
-    /* -----------------------------------------------------
-       5. Unpaid invoices
-    ----------------------------------------------------- */
+    /*
+    |--------------------------------------------------------------------------
+    | 5. UNPAID INVOICES
+    |--------------------------------------------------------------------------
+    */
 
-    if ($hasInvoice && assistantHas($q, ['unpaid', 'outstanding'])) {
+    if (
+        $hasInvoice &&
+        assistantHas($q, ['unpaid', 'outstanding'])
+    ) {
         $stmt = $pdo->query("
-            SELECT COUNT(*) AS invoice_count,
-                   COALESCE(SUM(grand_total), 0) AS invoice_total
+            SELECT
+                COUNT(*) AS invoice_count,
+                COALESCE(SUM(grand_total), 0) AS invoice_total
             FROM invoices
             WHERE status = 'unpaid'
         ");
@@ -875,20 +1128,24 @@ try {
         assistantReply(200, [
             'ok' => true,
             'language' => $lang,
-            'answer' => assistantText('unpaid', $lang, [
-                'n' => (int)$row['invoice_count'],
-                'amount' => assistantMoney($row['invoice_total'])
-            ])
+            'answer' => (int)$row['invoice_count']
+                . ' unpaid invoices found. Total outstanding: '
+                . assistantMoney($row['invoice_total'])
         ]);
     }
 
-    /* -----------------------------------------------------
-       6. Bookings without drivers
-    ----------------------------------------------------- */
+    /*
+    |--------------------------------------------------------------------------
+    | 6. BOOKINGS WITHOUT DRIVERS
+    |--------------------------------------------------------------------------
+    */
 
     $asksForNoDriver = assistantHas($q, [
-        'unassigned', 'without driver', 'without a driver',
-        'no driver', 'missing driver'
+        'unassigned',
+        'without driver',
+        'without a driver',
+        'no driver',
+        'missing driver'
     ]);
 
     if ($asksForNoDriver) {
@@ -906,55 +1163,167 @@ try {
         ];
 
         $asksForList = assistantHas($q, [
-            'list', 'show', 'display', 'which', 'details'
+            'list',
+            'show',
+            'display',
+            'which',
+            'details',
+            'all'
         ]);
 
         $payload = [
             'ok' => true,
             'language' => $lang,
-            'answer' => assistantText('unassigned', $lang, ['n' => $total])
+            'answer' => $total
+                . ' upcoming or undated bookings currently have no driver assigned.'
         ];
 
         if ($asksForList) {
-            $payload['answer'] = assistantText('unassigned_list', $lang);
+            $rows = assistantNoDriverRows($pdo);
+
+            $payload['answer'] =
+                'Here are the upcoming or undated bookings without an assigned driver.';
+
             $payload['table'] = [
                 'title' => 'Upcoming bookings without a driver',
                 'columns' => [
-                    'Order #', 'Guest', 'Tour', 'Tour start',
-                    'Tour end', 'Pickup', 'Driver', 'Status'
+                    'Order #',
+                    'Guest',
+                    'Tour',
+                    'Tour start',
+                    'Tour end',
+                    'Pickup',
+                    'Driver',
+                    'Status'
                 ],
-                'rows' => assistantNoDriverRows($pdo)
+                'rows' => $rows
             ];
         }
 
         assistantReply(200, $payload);
     }
 
-    /* -----------------------------------------------------
-       7. Transfers for a particular date
-    ----------------------------------------------------- */
+    /*
+    |--------------------------------------------------------------------------
+    | 7. TOMORROW'S TOURS — TOURS STARTING TOMORROW ONLY
+    |--------------------------------------------------------------------------
+    */
+
+    $asksForTomorrowStarts = (
+        assistantHas($q, ['tomorrow', 'heta', 'hēta']) &&
+        assistantHas($q, ['start', 'starting', 'starts', 'begin', 'begins'])
+    );
+
+    if ($asksForTomorrowStarts && $hasBooking) {
+        $tomorrow = (new DateTimeImmutable('today'))
+            ->modify('+1 day')
+            ->format('Y-m-d');
+
+        $stmt = $pdo->prepare("
+            SELECT
+                order_number,
+                guest_name,
+                tour_title,
+                tour_start_date,
+                tour_end_date,
+                driver_name,
+                status
+            FROM bookings
+            WHERE tour_start_date = :tomorrow
+              AND (
+                    status IS NULL
+                    OR LOWER(TRIM(status)) NOT IN (
+                        'ongoing',
+                        'completed',
+                        'canceled',
+                        'cancelled'
+                    )
+              )
+            ORDER BY id ASC
+            LIMIT 100
+        ");
+
+        $stmt->execute([
+            ':tomorrow' => $tomorrow
+        ]);
+
+        $rows = [];
+
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $rows[] = [
+                (string)($r['order_number'] ?? '—'),
+                (string)($r['guest_name'] ?? '—'),
+                (string)($r['tour_title'] ?? '—'),
+                (string)($r['tour_start_date'] ?? '—'),
+                (string)($r['tour_end_date'] ?? '—'),
+                (string)($r['driver_name'] ?: 'Unassigned'),
+                (string)($r['status'] ?? 'Not set')
+            ];
+        }
+
+        assistantReply(200, [
+            'ok' => true,
+            'language' => $lang,
+            'answer' => count($rows)
+                . " tours are scheduled to start tomorrow ({$tomorrow}).",
+            'table' => [
+                'title' => "Tours starting tomorrow — {$tomorrow}",
+                'columns' => [
+                    'Order #',
+                    'Guest',
+                    'Tour',
+                    'Start date',
+                    'End date',
+                    'Driver',
+                    'Status'
+                ],
+                'rows' => $rows
+            ]
+        ]);
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | 8. TRANSFERS FOR A PARTICULAR DATE
+    |--------------------------------------------------------------------------
+    */
 
     if ($date !== null && $hasTransfer) {
         $stmt = $pdo->query("
-            SELECT order_number, guest_name, transfers, driver_name, status
+            SELECT
+                order_number,
+                guest_name,
+                transfers,
+                driver_name,
+                status
             FROM bookings
             WHERE transfers IS NOT NULL
               AND transfers <> ''
-              AND (status IS NULL OR status <> 'Canceled')
+              AND (
+                    status IS NULL
+                    OR LOWER(TRIM(status)) NOT IN ('canceled', 'cancelled')
+              )
             ORDER BY id ASC
         ");
 
         $transferRows = [];
 
         foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $booking) {
-            $transfers = json_decode((string)$booking['transfers'], true);
+            $transfers = json_decode(
+                (string)$booking['transfers'],
+                true
+            );
 
             if (!is_array($transfers)) {
                 continue;
             }
 
             foreach ($transfers as $transfer) {
-                if (!is_array($transfer) || (string)($transfer['date'] ?? '') !== $date) {
+                if (!is_array($transfer)) {
+                    continue;
+                }
+
+                if ((string)($transfer['date'] ?? '') !== $date) {
                     continue;
                 }
 
@@ -974,7 +1343,7 @@ try {
                     $date,
                     $title,
                     $details,
-                    (string)($booking['driver_name'] ?? 'Unassigned'),
+                    (string)($booking['driver_name'] ?: 'Unassigned'),
                     assistantMoney($transfer['charge'] ?? 0)
                 ];
             }
@@ -983,24 +1352,29 @@ try {
         assistantReply(200, [
             'ok' => true,
             'language' => $lang,
-            'answer' => assistantText('transfers', $lang, [
-                'n' => count($transferRows),
-                'date' => $date
-            ]),
+            'answer' => count($transferRows)
+                . " transfers found for {$date}.",
             'table' => [
                 'title' => 'Transfers for ' . $date,
                 'columns' => [
-                    'Order #', 'Guest', 'Date', 'Transfer',
-                    'Details', 'Driver', 'Charge'
+                    'Order #',
+                    'Guest',
+                    'Date',
+                    'Transfer',
+                    'Details',
+                    'Driver',
+                    'Charge'
                 ],
                 'rows' => $transferRows
             ]
         ]);
     }
 
-    /* -----------------------------------------------------
-       8. Bookings for a particular date
-    ----------------------------------------------------- */
+    /*
+    |--------------------------------------------------------------------------
+    | 9. BOOKINGS FOR A PARTICULAR DATE
+    |--------------------------------------------------------------------------
+    */
 
     if ($date !== null && $hasBooking) {
         $where = "
@@ -1009,13 +1383,16 @@ try {
                 OR tour_end_date = :d2
                 OR pickup_date = :d3
             )
-            AND (status IS NULL OR status <> 'Canceled')
+            AND (
+                status IS NULL
+                OR LOWER(TRIM(status)) NOT IN ('canceled', 'cancelled')
+            )
         ";
 
         $countStmt = $pdo->prepare("
             SELECT COUNT(DISTINCT id)
             FROM bookings
-            WHERE $where
+            WHERE {$where}
         ");
 
         $countStmt->execute([
@@ -1027,12 +1404,18 @@ try {
         $total = (int)$countStmt->fetchColumn();
 
         $stmt = $pdo->prepare("
-            SELECT order_number, tour_title, tour_start_date,
-                   tour_end_date, pickup_date, driver_name, status
+            SELECT
+                order_number,
+                tour_title,
+                tour_start_date,
+                tour_end_date,
+                pickup_date,
+                driver_name,
+                status
             FROM bookings
-            WHERE $where
+            WHERE {$where}
             ORDER BY id ASC
-            LIMIT 50
+            LIMIT 100
         ");
 
         $stmt->execute([
@@ -1050,7 +1433,7 @@ try {
                 (string)($r['tour_start_date'] ?? '—'),
                 (string)($r['tour_end_date'] ?? '—'),
                 (string)($r['pickup_date'] ?? '—'),
-                (string)($r['driver_name'] ?? 'Unassigned'),
+                (string)($r['driver_name'] ?: 'Unassigned'),
                 (string)($r['status'] ?? 'Not set')
             ];
         }
@@ -1058,32 +1441,45 @@ try {
         assistantReply(200, [
             'ok' => true,
             'language' => $lang,
-            'answer' => assistantText('bookings_date', $lang, [
-                'n' => $total,
-                'date' => $date
-            ]),
+            'answer' => "{$total} bookings found for {$date}.",
             'table' => [
                 'title' => 'Bookings for ' . $date,
                 'columns' => [
-                    'Order #', 'Tour', 'Start', 'End',
-                    'Pickup', 'Driver', 'Status'
+                    'Order #',
+                    'Tour',
+                    'Start',
+                    'End',
+                    'Pickup',
+                    'Driver',
+                    'Status'
                 ],
                 'rows' => $tableRows
             ]
         ]);
     }
 
-    /* -----------------------------------------------------
-       9. Booking status summary
-    ----------------------------------------------------- */
+    /*
+    |--------------------------------------------------------------------------
+    | 10. BOOKING STATUS SUMMARY
+    |--------------------------------------------------------------------------
+    */
 
-    if ($hasBooking && assistantHas($q, ['status', 'statuses'])) {
+    if (
+        $hasBooking &&
+        assistantHas($q, ['status', 'statuses'])
+    ) {
         $stmt = $pdo->query("
             SELECT
-                COALESCE(NULLIF(TRIM(status), ''), 'Not set') AS booking_status,
+                COALESCE(
+                    NULLIF(TRIM(status), ''),
+                    'Not set'
+                ) AS booking_status,
                 COUNT(*) AS total
             FROM bookings
-            GROUP BY COALESCE(NULLIF(TRIM(status), ''), 'Not set')
+            GROUP BY COALESCE(
+                NULLIF(TRIM(status), ''),
+                'Not set'
+            )
             ORDER BY total DESC, booking_status ASC
         ");
 
@@ -1095,6 +1491,11 @@ try {
                 (string)$r['total']
             ];
         }
+
+        $_SESSION['assistant_context'] = [
+            'intent' => 'booking_status_summary',
+            'language' => $lang
+        ];
 
         assistantReply(200, [
             'ok' => true,
@@ -1108,22 +1509,41 @@ try {
         ]);
     }
 
-    /* -----------------------------------------------------
-       10. Upcoming bookings
-    ----------------------------------------------------- */
+    /*
+    |--------------------------------------------------------------------------
+    | 11. UPCOMING BOOKINGS
+    |--------------------------------------------------------------------------
+    */
 
-    if ($hasBooking && assistantHas($q, ['upcoming', 'next'])) {
+    if (
+        $hasBooking &&
+        assistantHas($q, ['upcoming', 'next'])
+    ) {
         $stmt = $pdo->query("
-            SELECT order_number, tour_title, tour_start_date,
-                   tour_end_date, pickup_date, driver_name, status
+            SELECT
+                order_number,
+                tour_title,
+                tour_start_date,
+                tour_end_date,
+                pickup_date,
+                driver_name,
+                status
             FROM bookings
             WHERE (
                 tour_start_date >= CURDATE()
                 OR pickup_date >= CURDATE()
             )
-              AND (status IS NULL OR status <> 'Canceled')
-            ORDER BY COALESCE(tour_start_date, pickup_date) ASC, id ASC
-            LIMIT 10
+              AND (
+                status IS NULL
+                OR LOWER(TRIM(status)) NOT IN ('canceled', 'cancelled')
+              )
+            ORDER BY
+                COALESCE(
+                    NULLIF(tour_start_date, '0000-00-00'),
+                    pickup_date
+                ) ASC,
+                id ASC
+            LIMIT 100
         ");
 
         $rows = [];
@@ -1134,7 +1554,7 @@ try {
                 (string)($r['tour_title'] ?? '—'),
                 (string)($r['tour_start_date'] ?? $r['pickup_date'] ?? '—'),
                 (string)($r['tour_end_date'] ?? '—'),
-                (string)($r['driver_name'] ?? 'Unassigned'),
+                (string)($r['driver_name'] ?: 'Unassigned'),
                 (string)($r['status'] ?? 'Not set')
             ];
         }
@@ -1142,41 +1562,299 @@ try {
         assistantReply(200, [
             'ok' => true,
             'language' => $lang,
-            'answer' => assistantText('upcoming', $lang, [
-                'n' => count($rows)
-            ]),
+            'answer' => count($rows) . ' upcoming bookings found.',
             'table' => [
                 'title' => 'Upcoming bookings',
                 'columns' => [
-                    'Order #', 'Tour', 'Start / pickup',
-                    'End', 'Driver', 'Status'
+                    'Order #',
+                    'Tour',
+                    'Start / pickup',
+                    'End',
+                    'Driver',
+                    'Status'
                 ],
                 'rows' => $rows
             ]
         ]);
     }
 
-    /* -----------------------------------------------------
-       11. Total bookings
-    ----------------------------------------------------- */
+    /*
+    |--------------------------------------------------------------------------
+    | 12. TOTAL BOOKINGS
+    |--------------------------------------------------------------------------
+    */
 
     if (
         $hasBooking &&
-        assistantHas($q, ['total', 'how many', 'count', 'available'])
+        assistantHas($q, ['total', 'how many', 'count'])
     ) {
-        $total = (int)$pdo->query("SELECT COUNT(*) FROM bookings")->fetchColumn();
+        $total = (int)$pdo->query("
+            SELECT COUNT(*)
+            FROM bookings
+        ")->fetchColumn();
+
+        $_SESSION['assistant_context'] = [
+            'intent' => 'total_bookings',
+            'language' => $lang
+        ];
 
         assistantReply(200, [
             'ok' => true,
             'language' => $lang,
-            'answer' => assistantText('total', $lang, ['n' => $total]),
-            'data' => ['total' => $total]
+            'answer' => "There are {$total} bookings in the database.",
+            'data' => [
+                'total' => $total
+            ]
         ]);
     }
 
-    /* -----------------------------------------------------
-       12. Unknown question
-    ----------------------------------------------------- */
+        /*
+    |--------------------------------------------------------------------------
+    | 13. FOLLOW-UP: EXPORT PREVIOUS REPORT
+    |--------------------------------------------------------------------------
+    */
+
+    $previousContext = $_SESSION['assistant_context'] ?? [];
+
+    $isExportFollowUp = assistantHas($q, [
+        'export',
+        'download',
+        'save as csv',
+        'save report'
+    ]);
+
+    if (
+        $isExportFollowUp &&
+        ($previousContext['intent'] ?? '') === 'booking_status_summary'
+    ) {
+        /*
+         * Report 1: Booking status summary
+         */
+
+        $summaryStmt = $pdo->query("
+            SELECT
+                COALESCE(
+                    NULLIF(TRIM(status), ''),
+                    'Not set'
+                ) AS booking_status,
+                COUNT(*) AS booking_count
+            FROM bookings
+            GROUP BY COALESCE(
+                NULLIF(TRIM(status), ''),
+                'Not set'
+            )
+            ORDER BY booking_count DESC, booking_status ASC
+        ");
+
+        $summaryRows = [];
+
+        foreach ($summaryStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $summaryRows[] = [
+                (string)$r['booking_status'],
+                (string)$r['booking_count']
+            ];
+        }
+
+        /*
+         * Report 2: Detailed booking report
+         */
+
+        $detailsStmt = $pdo->query("
+            SELECT
+                order_number,
+                guest_name,
+                tour_title,
+                tour_start_date,
+                tour_end_date,
+                pickup_date,
+                driver_name,
+                status
+            FROM bookings
+            ORDER BY
+                COALESCE(
+                    NULLIF(tour_start_date, '0000-00-00'),
+                    pickup_date
+                ) DESC,
+                id DESC
+        ");
+
+        $detailRows = [];
+
+        foreach ($detailsStmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+            $detailRows[] = [
+                (string)($r['order_number'] ?? ''),
+                (string)($r['guest_name'] ?? ''),
+                (string)($r['tour_title'] ?? ''),
+                (string)($r['tour_start_date'] ?? ''),
+                (string)($r['tour_end_date'] ?? ''),
+                (string)($r['pickup_date'] ?? ''),
+                (string)($r['driver_name'] ?? ''),
+                (string)($r['status'] ?? 'Not set')
+            ];
+        }
+
+        assistantReply(200, [
+            'ok' => true,
+            'language' => $lang,
+            'answer' => 'Your export reports are ready. Download the status summary and the detailed bookings report below.',
+            'export_reports' => [
+                [
+                    'filename' => 'booking-status-summary.csv',
+                    'title' => 'Download Booking Status Summary',
+                    'columns' => [
+                        'Status',
+                        'Bookings'
+                    ],
+                    'rows' => $summaryRows
+                ],
+                [
+                    'filename' => 'detailed-bookings-report.csv',
+                    'title' => 'Download Detailed Bookings Report',
+                    'columns' => [
+                        'Order Number',
+                        'Guest Name',
+                        'Tour',
+                        'Tour Start',
+                        'Tour End',
+                        'Pickup Date',
+                        'Driver',
+                        'Status'
+                    ],
+                    'rows' => $detailRows
+                ]
+            ]
+        ]);
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | 14. FOLLOW-UP: SHOW PREVIOUS UNASSIGNED BOOKING LIST
+    |--------------------------------------------------------------------------
+    */
+
+    $isListFollowUp = assistantHas($q, [
+        'give me the list',
+        'show me the list',
+        'show the list',
+        'list them',
+        'show them',
+        'give list',
+        'list please',
+        'details please',
+        'give me all',
+        'show all',
+        'list all',
+        'which bookings',
+        'display all',
+        'what are they'
+    ]);
+
+    if (
+        $isListFollowUp &&
+        ($previousContext['intent'] ?? '') === 'unassigned'
+    ) {
+        $rows = assistantNoDriverRows($pdo);
+
+        assistantReply(200, [
+            'ok' => true,
+            'language' => $lang,
+            'answer' => 'Here are the upcoming or undated bookings without an assigned driver.',
+            'table' => [
+                'title' => 'Upcoming bookings without a driver',
+                'columns' => [
+                    'Order #',
+                    'Guest',
+                    'Tour',
+                    'Tour start',
+                    'Tour end',
+                    'Pickup',
+                    'Driver',
+                    'Status'
+                ],
+                'rows' => $rows
+            ]
+        ]);
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | FOLLOW-UP: LIST ALL BOOKINGS
+    |--------------------------------------------------------------------------
+    */
+
+    $previousContext = $_SESSION['assistant_context'] ?? [];
+
+    $isListFollowUp = assistantHas($q, [
+        'give me the list',
+        'show me the list',
+        'show the list',
+        'list them',
+        'show all',
+        'give me all',
+        'list all',
+        'give me the list please'
+    ]);
+
+    if (
+        $isListFollowUp &&
+        ($previousContext['intent'] ?? '') === 'total_bookings'
+    ) {
+        $stmt = $pdo->query("
+            SELECT
+                order_number,
+                guest_name,
+                tour_title,
+                tour_start_date,
+                tour_end_date,
+                pickup_date,
+                driver_name,
+                status
+            FROM bookings
+            ORDER BY id DESC
+            LIMIT 500
+        ");
+
+        $rows = [];
+
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $booking) {
+            $rows[] = [
+                $booking['order_number'] ?? '',
+                $booking['guest_name'] ?? '',
+                $booking['tour_title'] ?? '',
+                $booking['tour_start_date'] ?? '',
+                $booking['tour_end_date'] ?? '',
+                $booking['pickup_date'] ?? '',
+                $booking['driver_name'] ?? '',
+                $booking['status'] ?? ''
+            ];
+        }
+
+        assistantReply(200, [
+            'ok' => true,
+            'language' => $lang,
+            'answer' => 'Here are the latest bookings. Maximum 500 records are displayed.',
+            'table' => [
+                'title' => 'Booking List',
+                'columns' => [
+                    'Order Number',
+                    'Guest',
+                    'Tour',
+                    'Tour Start',
+                    'Tour End',
+                    'Pickup',
+                    'Driver',
+                    'Status'
+                ],
+                'rows' => $rows
+            ]
+        ]);
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | 15. UNKNOWN QUESTION
+    |--------------------------------------------------------------------------
+    */
 
     assistantReply(200, [
         'ok' => true,
@@ -1185,7 +1863,10 @@ try {
     ]);
 
 } catch (PDOException $e) {
-    error_log('Private assistant database error: ' . $e->getMessage());
+
+    error_log(
+        'Private assistant database error: ' . $e->getMessage()
+    );
 
     assistantReply(500, [
         'ok' => false,
@@ -1193,10 +1874,13 @@ try {
     ]);
 
 } catch (Throwable $e) {
-    error_log('Private assistant error: ' . $e->getMessage());
+
+    error_log(
+        'Private assistant error: ' . $e->getMessage()
+    );
 
     assistantReply(500, [
         'ok' => false,
-        'message' => 'An unexpected error occurred.'
+        'message' => 'An unexpected error occurred. Please check the server error log.'
     ]);
 }

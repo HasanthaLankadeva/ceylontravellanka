@@ -1,3 +1,4 @@
+
 (() => {
     'use strict';
 
@@ -5,104 +6,66 @@
 
     const form = document.getElementById('assistantForm');
     const input = document.getElementById('assistantQuestion');
-    const send = document.getElementById('assistantSend');
+    const sendButton = document.getElementById('assistantSend');
     const conversation = document.getElementById('assistantConversation');
 
-    const mic = document.getElementById('assistantMic');
+    const micButton = document.getElementById('assistantMic');
     const languageSelect = document.getElementById('assistantLanguage');
     const voiceStatus = document.getElementById('assistantVoiceStatus');
 
-    const SpeechRecognition =
-        window.SpeechRecognition ||
-        window.webkitSpeechRecognition;
-
-    if (!form || !input || !send || !conversation || !cfg.apiUrl) {
+    if (!form || !input || !conversation) {
+        console.error('Assistant UI elements were not found.');
         return;
     }
 
     let recognition = null;
-    let shouldListen = false;
-    let recognitionActive = false;
-    let restartTimer = null;
-    let restartAttempts = 0;
-    let sessionBaseText = '';
+    let isListening = false;
 
-    /* --------------------------------------------------
-       VOICE STATUS
-    -------------------------------------------------- */
+    /* ---------------------------------------------------------
+       BASIC CHAT DISPLAY
+    --------------------------------------------------------- */
 
-    function setVoiceStatus(message, type = 'normal') {
-        if (!voiceStatus) return;
-
-        voiceStatus.textContent = message;
-        voiceStatus.className = 'assistant-voice-status text-xs mt-2';
-
-        if (type === 'success') {
-            voiceStatus.classList.add('text-green-600');
-        } else if (type === 'error') {
-            voiceStatus.classList.add('text-red-600');
-        } else if (type === 'active') {
-            voiceStatus.classList.add('text-indigo-600', 'font-medium');
-        } else {
-            voiceStatus.classList.add('text-slate-500');
-        }
+    function scrollToBottom() {
+        conversation.scrollTop = conversation.scrollHeight;
     }
 
-    function setMicActive(active) {
-        if (!mic) return;
+    function addMessage(message, type = 'assistant') {
+        const wrapper = document.createElement('div');
 
-        if (active) {
-            mic.classList.add('assistant-voice-active');
-            mic.innerHTML = '<i class="fa-solid fa-stop text-lg"></i>';
-            mic.title = 'Stop listening';
-            mic.setAttribute('aria-label', 'Stop listening');
-        } else {
-            mic.classList.remove('assistant-voice-active');
-            mic.innerHTML = '<i class="fa-solid fa-microphone text-lg"></i>';
-            mic.title = 'Start voice input';
-            mic.setAttribute('aria-label', 'Start voice input');
-        }
-    }
-
-    /* --------------------------------------------------
-       CHAT UI
-    -------------------------------------------------- */
-
-    function addMessage(text, who = 'user') {
-        const wrap = document.createElement('div');
-
-        wrap.className =
-            who === 'user'
-                ? 'assistant-message assistant-message-user'
-                : 'assistant-message assistant-message-bot';
-
-        if (who !== 'user') {
-            const avatar = document.createElement('div');
-            avatar.className = 'assistant-avatar';
-            avatar.innerHTML = '<i class="fa-solid fa-sparkles"></i>';
-            wrap.appendChild(avatar);
-        }
+        wrapper.className = type === 'user'
+            ? 'flex justify-end mb-4'
+            : 'flex justify-start mb-4';
 
         const bubble = document.createElement('div');
-        bubble.className = 'assistant-bubble';
 
-        const p = document.createElement('p');
-        p.textContent = String(text ?? '');
+        bubble.className = type === 'user'
+            ? 'max-w-[85%] rounded-2xl rounded-br-sm bg-blue-600 text-white px-4 py-3 shadow-sm'
+            : 'max-w-[95%] rounded-2xl rounded-bl-sm bg-white border border-slate-200 text-slate-800 px-4 py-3 shadow-sm';
 
-        bubble.appendChild(p);
-        wrap.appendChild(bubble);
+        bubble.textContent = String(message ?? '');
 
-        conversation.appendChild(wrap);
-        conversation.scrollTop = conversation.scrollHeight;
+        wrapper.appendChild(bubble);
+        conversation.appendChild(wrapper);
+
+        scrollToBottom();
 
         return bubble;
     }
 
-    /* --------------------------------------------------
-       TABLE RESULTS
-    -------------------------------------------------- */
+    function setSending(isSending) {
+        if (!sendButton) return;
 
-    function addTable(bubble, table) {
+        sendButton.disabled = isSending;
+
+        sendButton.classList.toggle('opacity-50', isSending);
+        sendButton.classList.toggle('cursor-not-allowed', isSending);
+    }
+
+    /* ---------------------------------------------------------
+       TABLE RENDERING
+    --------------------------------------------------------- */
+
+    function addTable(container, table) {
         if (
             !table ||
             !Array.isArray(table.columns) ||
@@ -111,142 +74,417 @@
             return;
         }
 
-        const heading = document.createElement('h3');
-        heading.className =
-            'font-semibold text-sm text-slate-800 mt-4 mb-2';
-        heading.textContent = table.title || 'Results';
+        const wrapper = document.createElement('div');
+        wrapper.className = 'mt-4 w-full overflow-x-auto rounded-xl border border-slate-200';
 
-        bubble.appendChild(heading);
+        if (table.title) {
+            const heading = document.createElement('div');
 
-        const scroller = document.createElement('div');
-        scroller.className =
-            'w-full max-w-full overflow-x-auto rounded-lg border border-slate-200';
+            heading.className =
+                'bg-slate-50 px-4 py-3 font-semibold text-slate-800 border-b border-slate-200';
 
-        const el = document.createElement('table');
-        el.className = 'min-w-full text-xs text-left';
+            heading.textContent = String(table.title);
+
+            wrapper.appendChild(heading);
+        }
+
+        const tableElement = document.createElement('table');
+
+        tableElement.className =
+            'min-w-full text-sm text-left border-collapse';
 
         const thead = document.createElement('thead');
-        thead.className = 'bg-slate-50 text-slate-600';
+        thead.className = 'bg-slate-100 text-slate-700';
 
-        const hr = document.createElement('tr');
+        const headerRow = document.createElement('tr');
 
-        table.columns.forEach(label => {
+        table.columns.forEach(column => {
             const th = document.createElement('th');
-            th.className = 'px-3 py-2 font-semibold whitespace-nowrap';
-            th.textContent = String(label);
-            hr.appendChild(th);
+
+            th.className =
+                'px-3 py-3 font-semibold whitespace-nowrap border-b border-slate-200';
+
+            th.textContent = String(column ?? '');
+
+            headerRow.appendChild(th);
         });
 
-        thead.appendChild(hr);
-        el.appendChild(thead);
+        thead.appendChild(headerRow);
+        tableElement.appendChild(thead);
 
         const tbody = document.createElement('tbody');
-        tbody.className = 'divide-y divide-slate-100 bg-white';
+        tbody.className = 'divide-y divide-slate-100';
 
-        table.rows.forEach(row => {
+        if (table.rows.length === 0) {
             const tr = document.createElement('tr');
+            const td = document.createElement('td');
 
-            (Array.isArray(row) ? row : []).forEach(value => {
-                const td = document.createElement('td');
-                td.className = 'px-3 py-2 text-slate-700 whitespace-nowrap';
-                td.textContent = String(value ?? '—');
-                tr.appendChild(td);
-            });
+            td.colSpan = Math.max(table.columns.length, 1);
 
+            td.className =
+                'px-3 py-5 text-center text-slate-500';
+
+            td.textContent = 'No matching records were returned.';
+
+            tr.appendChild(td);
             tbody.appendChild(tr);
-        });
+        } else {
+            table.rows.forEach(row => {
+                const tr = document.createElement('tr');
 
-        el.appendChild(tbody);
-        scroller.appendChild(el);
-        bubble.appendChild(scroller);
+                tr.className = 'hover:bg-slate-50';
+
+                table.columns.forEach((column, index) => {
+                    const td = document.createElement('td');
+
+                    td.className =
+                        'px-3 py-3 text-slate-700 whitespace-nowrap';
+
+                    let value = '';
+
+                    if (Array.isArray(row)) {
+                        value = row[index] ?? '';
+                    } else if (row && typeof row === 'object') {
+                        value = row[column] ?? '';
+                    }
+
+                    td.textContent = String(value ?? '');
+
+                    tr.appendChild(td);
+                });
+
+                tbody.appendChild(tr);
+            });
+        }
+
+        tableElement.appendChild(tbody);
+        wrapper.appendChild(tableElement);
+
+        container.appendChild(wrapper);
+
+        scrollToBottom();
     }
 
-    /* --------------------------------------------------
+    /* ---------------------------------------------------------
        AGREEMENT LINK
-    -------------------------------------------------- */
+    --------------------------------------------------------- */
 
-    function addAgreementLink(bubble, agreement) {
-        if (!agreement || !agreement.url) return;
+    function addAgreementLink(container, agreement) {
+        if (!agreement || typeof agreement !== 'object') {
+            return;
+        }
+
+        const url = String(agreement.url || '').trim();
+
+        if (!url) return;
+
+        let parsedUrl;
 
         try {
-            const url = new URL(agreement.url);
+            parsedUrl = new URL(url);
+        } catch {
+            return;
+        }
 
-            // Only allow HTTPS Google Docs / Drive links.
+        const allowedHosts = [
+            'docs.google.com',
+            'drive.google.com'
+        ];
+
+        if (
+            parsedUrl.protocol !== 'https:' ||
+            !allowedHosts.includes(parsedUrl.hostname)
+        ) {
+            return;
+        }
+
+        const wrapper = document.createElement('div');
+
+        wrapper.className =
+            'mt-3 p-3 rounded-xl border border-blue-200 bg-blue-50';
+
+        const link = document.createElement('a');
+
+        link.href = parsedUrl.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+
+        link.className =
+            'inline-flex items-center gap-2 font-semibold text-blue-700 hover:text-blue-900 underline';
+
+        link.textContent = agreement.label || 'Open booking agreement';
+
+        wrapper.appendChild(link);
+        container.appendChild(wrapper);
+
+        scrollToBottom();
+    }
+
+    /* ---------------------------------------------------------
+       BOOKING DETAILS
+    --------------------------------------------------------- */
+
+    function addBookingDetails(container, details) {
+        if (!Array.isArray(details) || details.length === 0) {
+            return;
+        }
+
+        details.forEach(booking => {
+            if (!booking || typeof booking !== 'object') return;
+
+            const wrapper = document.createElement('div');
+
+            wrapper.className =
+                'mt-4 rounded-xl border border-slate-200 overflow-hidden';
+
+            const heading = document.createElement('div');
+
+            heading.className =
+                'px-4 py-3 bg-slate-50 border-b border-slate-200 font-semibold text-slate-800';
+
+            heading.textContent =
+                'Booking: ' + String(booking.order_number || 'Booking details');
+
+            wrapper.appendChild(heading);
+
+            const fields = Array.isArray(booking.fields)
+                ? booking.fields
+                : [];
+
+            if (fields.length > 0) {
+                const table = document.createElement('table');
+
+                table.className = 'w-full text-sm';
+
+                fields.forEach(field => {
+                    const tr = document.createElement('tr');
+
+                    tr.className = 'border-b border-slate-100';
+
+                    const name = document.createElement('td');
+                    name.className =
+                        'px-3 py-2 font-medium text-slate-600 align-top';
+
+                    name.textContent = String(field.field || '');
+
+                    const value = document.createElement('td');
+                    value.className =
+                        'px-3 py-2 text-slate-800 break-words';
+
+                    value.textContent = String(field.value ?? '');
+
+                    tr.appendChild(name);
+                    tr.appendChild(value);
+
+                    table.appendChild(tr);
+                });
+
+                wrapper.appendChild(table);
+            }
+
+            container.appendChild(wrapper);
+
+            if (booking.agreement_url) {
+                addAgreementLink(container, {
+                    label: 'Open booking agreement',
+                    url: booking.agreement_url
+                });
+            }
+        });
+
+        scrollToBottom();
+    }
+
+    /* ---------------------------------------------------------
+       CSV EXPORT
+    --------------------------------------------------------- */
+
+    function csvEscape(value) {
+        let text = String(value ?? '');
+
+        // Prevent spreadsheet formula injection.
+        if (/^[\s]*[=+\-@]/.test(text)) {
+            text = "'" + text;
+        }
+
+        return '"' + text.replace(/"/g, '""') + '"';
+    }
+
+    function downloadCsv(report) {
+        if (
+            !report ||
+            !Array.isArray(report.columns) ||
+            !Array.isArray(report.rows)
+        ) {
+            return;
+        }
+
+        const lines = [];
+
+        lines.push(
+            report.columns.map(csvEscape).join(',')
+        );
+
+        report.rows.forEach(row => {
+            let values;
+
+            if (Array.isArray(row)) {
+                values = report.columns.map((_, index) => row[index] ?? '');
+            } else if (row && typeof row === 'object') {
+                values = report.columns.map(column => row[column] ?? '');
+            } else {
+                values = report.columns.map(() => '');
+            }
+
+            lines.push(values.map(csvEscape).join(','));
+        });
+
+        const csvContent = '\uFEFF' + lines.join('\r\n');
+
+        const blob = new Blob(
+            [csvContent],
+            { type: 'text/csv;charset=utf-8;' }
+        );
+
+        const url = URL.createObjectURL(blob);
+
+        const link = document.createElement('a');
+
+        let filename = String(
+            report.filename || 'assistant-report.csv'
+        );
+
+        // Prevent unsafe filenames.
+        filename = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+        link.href = url;
+        link.download = filename;
+
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        // Allow the browser time to start the download.
+        setTimeout(() => {
+            URL.revokeObjectURL(url);
+        }, 1000);
+    }
+
+    function addExportButtons(container, reports) {
+        if (!Array.isArray(reports) || reports.length === 0) {
+            return;
+        }
+
+        const wrapper = document.createElement('div');
+
+        wrapper.className =
+            'mt-4 flex flex-wrap gap-2';
+
+        reports.forEach(report => {
             if (
-                url.protocol !== 'https:' ||
-                !['docs.google.com', 'drive.google.com'].includes(url.hostname)
+                !report ||
+                !Array.isArray(report.columns) ||
+                !Array.isArray(report.rows)
             ) {
                 return;
             }
 
-            const wrapper = document.createElement('div');
-            wrapper.className =
-                'mt-4 rounded-lg border border-slate-200 bg-white p-3 flex items-center justify-between gap-3';
+            const button = document.createElement('button');
 
-            const label = document.createElement('span');
-            label.className = 'text-sm text-slate-700 font-medium';
-            label.innerHTML =
-                '<i class="fa-solid fa-file-pdf text-red-500 mr-2"></i>';
+            button.type = 'button';
 
-            label.appendChild(
-                document.createTextNode('Agreement PDF')
-            );
+            button.className =
+                'inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold shadow-sm';
 
-            const link = document.createElement('a');
-            link.href = url.href;
-            link.target = '_blank';
-            link.rel = 'noopener noreferrer';
-            link.className =
-                'inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700';
-            link.innerHTML =
-                '<i class="fa-solid fa-download"></i> Open / Download';
+            button.textContent =
+                'Download ' + String(report.title || 'CSV report');
 
-            wrapper.appendChild(label);
-            wrapper.appendChild(link);
-            bubble.appendChild(wrapper);
+            button.addEventListener('click', () => {
+                downloadCsv(report);
+            });
 
-        } catch (error) {
-            console.warn('Invalid agreement URL.');
+            wrapper.appendChild(button);
+        });
+
+        if (wrapper.children.length > 0) {
+            container.appendChild(wrapper);
+            scrollToBottom();
         }
     }
 
-    /* --------------------------------------------------
-       SEND QUESTION TO PHP ASSISTANT
-    -------------------------------------------------- */
+    /* ---------------------------------------------------------
+       API RESPONSE DISPLAY
+    --------------------------------------------------------- */
+
+    function displayResponse(container, payload) {
+        container.textContent = String(
+            payload.answer || 'The assistant returned an empty response.'
+        );
+
+        if (payload.table) {
+            addTable(container, payload.table);
+        }
+
+        if (payload.agreement) {
+            addAgreementLink(container, payload.agreement);
+        }
+
+        // Support both response property names.
+        if (payload.details) {
+            addBookingDetails(container, payload.details);
+        }
+
+        if (payload.booking_details) {
+            addBookingDetails(container, payload.booking_details);
+        }
+
+        if (payload.export_reports) {
+            addExportButtons(container, payload.export_reports);
+        }
+    }
+
+    /* ---------------------------------------------------------
+       SEND QUESTION TO PRIVATE PHP API
+    --------------------------------------------------------- */
 
     async function ask(question) {
-        const clean = String(question || '').trim();
+        const cleanQuestion = String(question || '').trim();
 
-        if (!clean || send.disabled) return;
+        if (!cleanQuestion) return;
 
-        stopVoiceRecognition(false);
+        if (!cfg.apiUrl || !cfg.csrfToken) {
+            addMessage(
+                'Assistant configuration is missing. Please check assistant.php.',
+                'assistant'
+            );
+            return;
+        }
 
-        addMessage(clean, 'user');
+        addMessage(cleanQuestion, 'user');
+
         input.value = '';
-
-        send.disabled = true;
-        send.innerHTML =
-            '<i class="fa-solid fa-spinner fa-spin mr-2"></i>Working';
+        setSending(true);
 
         const loadingBubble = addMessage(
-            'Checking the approved database reports…',
-            'bot'
+            'Checking your database...',
+            'assistant'
         );
 
         try {
+            const body = new URLSearchParams();
+
+            body.set('question', cleanQuestion);
+            body.set('csrf_token', cfg.csrfToken);
+
             const response = await fetch(cfg.apiUrl, {
                 method: 'POST',
                 credentials: 'same-origin',
-                redirect: 'error',
                 headers: {
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json'
+                    'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                    'X-Requested-With': 'XMLHttpRequest'
                 },
-                body: JSON.stringify({
-                    question: clean,
-                    csrf: cfg.csrfToken,
-                    language: 'auto'
-                })
+                body: body.toString(),
+                redirect: 'error'
             });
 
             const responseText = await response.text();
@@ -255,9 +493,9 @@
 
             try {
                 payload = JSON.parse(responseText);
-            } catch (error) {
+            } catch {
                 console.error(
-                    'Invalid assistant API response:',
+                    'Assistant returned a non-JSON response:',
                     responseText
                 );
 
@@ -268,345 +506,209 @@
 
             if (!response.ok || payload.ok === false) {
                 throw new Error(
-                    payload.message || ('HTTP error: ' + response.status)
+                    payload.message ||
+                    'The assistant could not complete your request.'
                 );
             }
 
-            loadingBubble.textContent =
-                payload.answer || 'No response was returned.';
-
-            // Agreement-only response.
-            if (payload.agreement) {
-                addAgreementLink(loadingBubble, payload.agreement);
-            }
-
-            // Table reports.
-            if (payload.table) {
-                addTable(loadingBubble, payload.table);
-            }
+            displayResponse(loadingBubble, payload);
 
         } catch (error) {
-            console.error('Assistant error:', error);
+            console.error('Assistant request error:', error);
 
             loadingBubble.textContent =
-                'Assistant request failed: ' + error.message;
-
+                'Assistant request failed: ' +
+                (error.message || 'Please try again.');
         } finally {
-            send.disabled = false;
-            send.innerHTML =
-                '<i class="fa-solid fa-paper-plane mr-1 sm:mr-2"></i>Ask';
-
+            setSending(false);
             input.focus();
-            conversation.scrollTop = conversation.scrollHeight;
+            scrollToBottom();
         }
     }
+
+    /* ---------------------------------------------------------
+       FORM SUBMISSION
+    --------------------------------------------------------- */
 
     form.addEventListener('submit', event => {
         event.preventDefault();
+
+        if (isListening && recognition) {
+            recognition.stop();
+        }
+
         ask(input.value);
     });
 
-    /* --------------------------------------------------
-       VOICE LANGUAGE
-    -------------------------------------------------- */
-
-    function getRecognitionLanguage() {
-        const selected = languageSelect?.value || 'auto';
-
-        switch (selected) {
-            case 'si':
-                return 'si-LK';
-            case 'singlish':
-            case 'en':
-            case 'auto':
-            default:
-                return 'en-US';
-        }
-    }
-
-    function getVoiceErrorMessage(error) {
-        const messages = {
-            'not-allowed':
-                'Microphone permission was denied. Please allow microphone access in your browser.',
-            'service-not-allowed':
-                'The browser speech-recognition service is not allowed.',
-            'audio-capture':
-                'No microphone was detected. Check your microphone connection.',
-            'network':
-                'The browser speech-recognition service encountered a network problem.',
-            'no-speech':
-                'No speech was detected. Please speak clearly.',
-            'language-not-supported':
-                'This browser does not support the selected recognition language.',
-            'aborted':
-                'Voice recognition was stopped.'
-        };
-
-        return messages[error] || 'Voice recognition error: ' + error;
-    }
-
-    /* --------------------------------------------------
-       STOP VOICE RECOGNITION
-    -------------------------------------------------- */
-
-    function stopVoiceRecognition(showMessage = true) {
-        shouldListen = false;
-        restartAttempts = 0;
-
-        if (restartTimer) {
-            clearTimeout(restartTimer);
-            restartTimer = null;
-        }
-
-        if (recognition && recognitionActive) {
-            try {
-                recognition.stop();
-            } catch (error) {
-                console.warn('Could not stop recognition:', error);
-            }
-        }
-
-        setMicActive(false);
-
-        if (showMessage) {
-            setVoiceStatus('Voice input stopped.');
-        }
-    }
-
-    /* --------------------------------------------------
-       RESTART VOICE RECOGNITION
-    -------------------------------------------------- */
-
-    function startRecognition() {
-        if (!recognition || !shouldListen || recognitionActive) {
-            return;
-        }
-
-        try {
-            recognition.lang = getRecognitionLanguage();
-            recognition.start();
-
-        } catch (error) {
-            console.warn('Could not start recognition:', error);
-
-            if (error.name === 'InvalidStateError') {
-                scheduleRecognitionRestart();
-            } else {
-                shouldListen = false;
-                setMicActive(false);
-
-                setVoiceStatus(
-                    'Could not start voice recognition. Please try again.',
-                    'error'
-                );
-            }
-        }
-    }
-
-    function scheduleRecognitionRestart() {
-        if (!shouldListen || restartTimer) return;
-
-        if (restartAttempts >= 3) {
-            stopVoiceRecognition(false);
-
-            setVoiceStatus(
-                'Voice recognition stopped repeatedly. Please press the microphone to try again.',
-                'error'
-            );
-
-            return;
-        }
-
-        restartAttempts++;
-
-        restartTimer = setTimeout(() => {
-            restartTimer = null;
-            startRecognition();
-        }, 500);
-    }
-
-    /* --------------------------------------------------
-       INITIALISE VOICE RECOGNITION
-    -------------------------------------------------- */
-
-    function initialiseVoiceRecognition() {
-        if (!mic) return;
-
-        if (!SpeechRecognition) {
-            mic.disabled = true;
-            mic.classList.add('opacity-50', 'cursor-not-allowed');
-            mic.title = 'Voice input is not supported in this browser.';
-
-            setVoiceStatus(
-                'Voice recognition is not supported by this browser.',
-                'error'
-            );
-
-            return;
-        }
-
-        recognition = new SpeechRecognition();
-
-        recognition.continuous = true;
-        recognition.interimResults = true;
-        recognition.maxAlternatives = 1;
-        recognition.lang = getRecognitionLanguage();
-
-        recognition.onstart = () => {
-            recognitionActive = true;
-            setMicActive(true);
-
-            setVoiceStatus(
-                'Listening… Speak naturally. Press Stop when finished.',
-                'active'
-            );
-        };
-
-        recognition.onresult = event => {
-            let finalTranscript = '';
-            let interimTranscript = '';
-
-            for (let i = event.resultIndex; i < event.results.length; i++) {
-                const result = event.results[i];
-                const transcript = result[0]?.transcript || '';
-
-                if (result.isFinal) {
-                    finalTranscript += transcript + ' ';
-                } else {
-                    interimTranscript += transcript;
-                }
-            }
-
-            if (finalTranscript.trim()) {
-                sessionBaseText = (
-                    sessionBaseText + ' ' + finalTranscript
-                ).trim();
-
-                restartAttempts = 0;
-            }
-
-            const recognisedText = (
-                sessionBaseText + ' ' + interimTranscript
-            ).trim();
-
-            if (recognisedText) {
-                input.value = recognisedText;
-
-                setVoiceStatus(
-                    interimTranscript
-                        ? 'Listening… words are appearing as you speak.'
-                        : 'Speech recognised. You can continue speaking or press Stop.',
-                    'active'
-                );
-            }
-        };
-
-        recognition.onnomatch = () => {
-            setVoiceStatus(
-                'Speech was detected but could not be understood. Try speaking more clearly.',
-                'error'
-            );
-        };
-
-        recognition.onerror = event => {
-            console.warn('Speech recognition error:', event.error);
-
-            const message = getVoiceErrorMessage(event.error);
-
-            const fatalErrors = [
-                'not-allowed',
-                'service-not-allowed',
-                'audio-capture',
-                'language-not-supported'
-            ];
-
-            if (fatalErrors.includes(event.error)) {
-                shouldListen = false;
-                setMicActive(false);
-                setVoiceStatus(message, 'error');
-                return;
-            }
-
-            if (event.error === 'no-speech') {
-                setVoiceStatus(
-                    'No speech detected yet. Keep speaking or try again.',
-                    'error'
-                );
-            } else if (event.error !== 'aborted') {
-                setVoiceStatus(message, 'error');
-            }
-        };
-
-        recognition.onend = () => {
-            recognitionActive = false;
-
-            if (shouldListen) {
-                setVoiceStatus('Reconnecting microphone…', 'active');
-                scheduleRecognitionRestart();
-            } else {
-                setMicActive(false);
-
-                if (input.value.trim()) {
-                    setVoiceStatus(
-                        'Voice input ready. Review your question and press Ask.',
-                        'success'
-                    );
-                }
-            }
-        };
-
-        mic.addEventListener('click', () => {
-            if (shouldListen) {
-                stopVoiceRecognition(true);
-                return;
-            }
-
-            sessionBaseText = input.value.trim();
-            restartAttempts = 0;
-            shouldListen = true;
-
-            setVoiceStatus('Starting microphone…', 'active');
-            startRecognition();
-        });
-
-        languageSelect?.addEventListener('change', () => {
-            if (!shouldListen && recognition) {
-                recognition.lang = getRecognitionLanguage();
-            }
-
-            setVoiceStatus('Voice language set for your next recording.');
-        });
-    }
-
-    initialiseVoiceRecognition();
-
-    /* --------------------------------------------------
+    /* ---------------------------------------------------------
        SUGGESTION BUTTONS
-    -------------------------------------------------- */
+    --------------------------------------------------------- */
 
     document.querySelectorAll('[data-question]').forEach(button => {
         button.addEventListener('click', () => {
-            ask(button.getAttribute('data-question'));
+            const question = button.getAttribute('data-question');
+
+            if (question) {
+                ask(question);
+            }
         });
     });
 
-    /* --------------------------------------------------
-       MOBILE SIDEBAR
-    -------------------------------------------------- */
+    /* ---------------------------------------------------------
+       VOICE INPUT
+    --------------------------------------------------------- */
 
-    const toggle = document.getElementById('mobileSidebarToggle');
-    const backdrop = document.getElementById('sidebarBackdrop');
-    const sidebar = document.querySelector('aside');
+    function setVoiceStatus(message) {
+        if (voiceStatus) {
+            voiceStatus.textContent = message;
+        }
+    }
 
-    if (toggle && backdrop && sidebar) {
-        toggle.addEventListener('click', () => {
+    function setMicAppearance(listening) {
+        if (!micButton) return;
+
+        micButton.classList.toggle('bg-red-100', listening);
+        micButton.classList.toggle('text-red-700', listening);
+
+        micButton.classList.toggle('bg-slate-100', !listening);
+        micButton.classList.toggle('text-slate-700', !listening);
+
+        micButton.setAttribute(
+            'aria-label',
+            listening ? 'Stop voice input' : 'Start voice input'
+        );
+    }
+
+    function getSpeechLanguage() {
+        if (languageSelect && languageSelect.value) {
+            return languageSelect.value;
+        }
+
+        return 'en-US';
+    }
+
+    const SpeechRecognition =
+        window.SpeechRecognition ||
+        window.webkitSpeechRecognition;
+
+    if (micButton) {
+        if (!SpeechRecognition) {
+            micButton.disabled = true;
+            micButton.title =
+                'Voice input is not supported by this browser.';
+
+            setVoiceStatus(
+                'Voice input is not supported in this browser.'
+            );
+        } else {
+            recognition = new SpeechRecognition();
+
+            recognition.continuous = false;
+            recognition.interimResults = true;
+            recognition.maxAlternatives = 1;
+
+            recognition.onstart = () => {
+                isListening = true;
+
+                setMicAppearance(true);
+
+                setVoiceStatus('Listening... Speak now.');
+            };
+
+            recognition.onresult = event => {
+                let finalTranscript = '';
+                let interimTranscript = '';
+
+                for (
+                    let i = event.resultIndex;
+                    i < event.results.length;
+                    i++
+                ) {
+                    const transcript =
+                        event.results[i][0].transcript;
+
+                    if (event.results[i].isFinal) {
+                        finalTranscript += transcript;
+                    } else {
+                        interimTranscript += transcript;
+                    }
+                }
+
+                if (interimTranscript) {
+                    setVoiceStatus(
+                        'Hearing: ' + interimTranscript
+                    );
+                }
+
+                if (finalTranscript.trim()) {
+                    input.value = finalTranscript.trim();
+
+                    setVoiceStatus('Voice input captured.');
+
+                    // Submit recognized text to the private PHP API.
+                    ask(finalTranscript.trim());
+                }
+            };
+
+            recognition.onerror = event => {
+                console.error(
+                    'Speech recognition error:',
+                    event.error
+                );
+
+                const messages = {
+                    'not-allowed': 'Microphone permission was denied.',
+                    'no-speech': 'No speech was detected. Please try again.',
+                    'audio-capture': 'No microphone was detected.',
+                    'network': 'The browser speech service reported a network error.'
+                };
+
+                setVoiceStatus(
+                    messages[event.error] ||
+                    'Voice recognition failed. Please try again.'
+                );
+            };
+
+            recognition.onend = () => {
+                isListening = false;
+
+                setMicAppearance(false);
+            };
+
+            micButton.addEventListener('click', () => {
+                if (!recognition) return;
+
+                if (isListening) {
+                    recognition.stop();
+                    setVoiceStatus('Voice input stopped.');
+                    return;
+                }
+
+                recognition.lang = getSpeechLanguage();
+
+                try {
+                    recognition.start();
+                } catch (error) {
+                    console.error(error);
+
+                    setVoiceStatus(
+                        'Could not start voice input. Please try again.'
+                    );
+                }
+            });
+        }
+    }
+
+    /* ---------------------------------------------------------
+       MOBILE SIDEBAR TOGGLE
+    --------------------------------------------------------- */
+
+    const sidebarToggle = document.getElementById('sidebarToggle');
+    const sidebar = document.getElementById('sidebar');
+
+    if (sidebarToggle && sidebar) {
+        sidebarToggle.addEventListener('click', () => {
             sidebar.classList.toggle('-translate-x-full');
-            backdrop.classList.toggle('hidden');
-        });
-
-        backdrop.addEventListener('click', () => {
-            sidebar.classList.add('-translate-x-full');
-            backdrop.classList.add('hidden');
         });
     }
 
