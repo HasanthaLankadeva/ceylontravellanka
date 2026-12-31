@@ -387,6 +387,10 @@ if (!isset($pdo) || !$pdo instanceof PDO) {
     ]);
 }
 
+if (!preg_match('/agreement|contract/i', $question)) {
+    require __DIR__ . '/assistant_ai.php'; // always exits
+}
+
 /*
 |--------------------------------------------------------------------------
 | PREPARED QUESTION CONTEXT
