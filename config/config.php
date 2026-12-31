@@ -18,8 +18,6 @@ define('BASE_URL', $protocol . $host . $baseFolder);
 define('BASE_PATH', realpath(__DIR__ . '/../'));
 
 define('AI_BASE_URL', 'https://api.groq.com/openai/v1');
-define('AI_API_KEY', 'your-groq-key');
->>>>>>> d5cf34e (Admin Updates)
+define('AI_API_KEY', 'GROQ_API_KEY');
 define('AI_MODEL', 'openai/gpt-oss-120b');
-
 ?>
