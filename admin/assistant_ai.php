@@ -3,7 +3,7 @@ declare(strict_types=1);
 // Included by assistant_api.php, after login, role and CSRF checks. Uses $pdo, $question.
 if (!function_exists('assistantReply')) { http_response_code(404); exit; }
 require_once __DIR__ . '/../config/config.php';
-require_once 'db.php'; 
+require_once 'db.php';
 
 // Check this matches the session key your auth.php sets.
 date_default_timezone_set('Asia/Colombo');
