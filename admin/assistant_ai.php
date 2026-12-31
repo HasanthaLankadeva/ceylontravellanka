@@ -3,6 +3,8 @@ declare(strict_types=1);
 // Included by assistant_api.php, after login, role and CSRF checks. Uses $pdo, $question.
 if (!function_exists('assistantReply')) { http_response_code(404); exit; }
 
+$host = $_SERVER['HTTP_HOST'] ?? '';
+
 if ($host === 'localhost' || str_contains($host, '127.0.0.1')) {
     $config = require __DIR__ . '/../../config/config.local.php';
 } elseif (str_contains($host, 'dev.ceylontravellanka.com')) {
