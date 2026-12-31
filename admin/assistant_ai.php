@@ -2,7 +2,15 @@
 declare(strict_types=1);
 // Included by assistant_api.php, after login, role and CSRF checks. Uses $pdo, $question.
 if (!function_exists('assistantReply')) { http_response_code(404); exit; }
-require_once __DIR__ . '/../config/config.php';
+
+if ($host === 'localhost' || str_contains($host, '127.0.0.1')) {
+    $config = require __DIR__ . '/../../config/config.local.php';
+} elseif (str_contains($host, 'dev.ceylontravellanka.com')) {
+    $config = require __DIR__ . '/../../config/config.dev.php';
+} else {
+    $config = require __DIR__ . '/../../config/config.prod.php';
+}
+
 require_once 'db.php';
 
 // Check this matches the session key your auth.php sets.

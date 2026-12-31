@@ -17,8 +17,4 @@ define('BASE_URL', $protocol . $host . $baseFolder);
 // Absolute path for includes
 define('BASE_PATH', realpath(__DIR__ . '/../'));
 
-
-define('AI_BASE_URL', 'https://api.groq.com/openai/v1');
-define('AI_API_KEY', 'AI_API_KEY');
-define('AI_MODEL', 'openai/gpt-oss-120b');
 ?>
