@@ -109,7 +109,7 @@ function navClass(string $pageKey, string $activePage): string {
 
             <div class="px-3 py-2 mt-4 text-[11px] font-semibold text-slate-500 uppercase tracking-wider sidebar-text">Management</div>
 
-            <a href="#" class="<?= navClass('fleet', $activePage) ?>">
+            <a href="<?= BASE_URL ?>admin/fleet" class="<?= navClass('fleet', $activePage) ?>">
                 <i class="fa-solid fa-car-side text-lg w-5"></i>
                 <span class="sidebar-text">Fleet &amp; Drivers</span>
             </a>
